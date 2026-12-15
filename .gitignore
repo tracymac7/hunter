@@ -1,0 +1,17 @@
+# macOS and Swift build output
+.DS_Store
+*.app/
+*.dSYM/
+.build/
+build/
+build-cache/
+DerivedData/
+xcuserdata/
+
+# Local credentials, imports and session output
+.env
+.env.*
+*.log
+*.zip
+local/
+screenshots/
