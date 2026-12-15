@@ -1,6 +1,6 @@
 # Hunter · 镜架答疑助手
 
-Hunter 帮助定制镜架商家从小红书和抖音的公开讨论中识别求助，起草有用的回答。第一版面向使用普通个人号的运营者，在 Mac 上处理手动选取的文字或截图。浏览、核对和发布由人完成。
+Hunter 帮助定制镜架商家从小红书和抖音的公开讨论中识别求助，起草有用的回答。1.1 版把平台登录、Codex 搜索、浏览、框选识别和答疑放进同一个 Mac 窗口。普通个人号可在平台网页自行登录，浏览、核对和发布由人完成。
 
 举个例子，面对「想定制一副 155 mm 宽的镜框，预算 800 元，能做吗？」，助手会把它排入「待答疑」，建议先核对总宽的量法和报价范围。「镜架断了，后来已经配好了」会被过滤。示例均为虚构内容。
 
@@ -15,6 +15,8 @@ bash macos/build.sh
 open "macos/build/镜架答疑助手.app"
 ```
 
+运行 Codex 搜索还需要本机存在受信任的 Codex CLI，支持联网搜索、临时会话、忽略用户配置和结构化输出。可用现有 CLI 登录或在应用的「Codex 设置」输入 OpenAI API Key。无需启用 Codex 也能站内搜索、识别和拟稿。
+
 点击「载入示例」即可查看 8 条虚构发言的分组和草稿。无需开放平台凭证。只想试试需求判断和获客成本测算，也可以在本地打开 [HTML 试跑手册](docs/eyewear-pilot.html)。
 
 ```bash
@@ -23,12 +25,13 @@ open docs/eyewear-pilot.html
 
 ## 使用流程
 
-1. 选平台和搜索词，打开站内搜索。在求助帖或作品的评论区寻找具体问题。
-2. 按作品分批导入有权处理的文字或截图。校正 OCR 结果，删去身份信息，每行保留一条完整发言。
-3. 检查「待答疑」「待核对」「已过滤」。编辑草稿，返回原帖核实发言人和后续回复。
-4. 在平台内手动答复，回到助手标为已处理。关闭窗口后队列清空。
+1. 选择小红书或抖音，点「平台首页 · 登录」。在官方页面按提示扫码或验证。两个平台分别保留站点数据。
+2. 输入不含个人信息的主题，点「Codex 搜索」。CLI 检索公开网页，返回候选搜索词和可能的作品链接。应用通常会在内嵌页打开第一组词。也可以直接在左侧搜任意词。
+3. 搜索结果受账号、平台和网络影响。跳回首页、超时或报错时，可复制关键词并在内嵌首页的搜索框继续操作。
+4. 点「框选识别」拖选可处理的文字。按一条发言一行校对，再点「筛选需求并起草回复」。
+5. 从「答疑队列」编辑草稿，复制并在当前应用里回到原帖，手动答复。
 
-工具不自动抓取全站内容、不自动发评、不发送私信。分类使用本地规则和可用的中文句向量，草稿来自可编辑模板。浏览器和剪贴板可能保留各自的历史记录。
+Hunter 不自动抓取评论、发评或发送私信。搜索时会向 Codex 发送主题和平台名称。截图识别、分类和拟稿在本机完成。队列关窗清空，网站登录数据和剪贴板需单独管理。
 
 ## 文档和代码
 
@@ -38,15 +41,17 @@ open docs/eyewear-pilot.html
 | [操作说明](docs/usage.md) | 截图、校对、分组、回到原帖，以及误判处理 |
 | [两周试跑手册](docs/eyewear-pilot.html) | 24 个候选词、8 个判断样例、4 种来源和成本测算，包含后续方案 |
 | [应用入口](macos/App.swift) · [工作台](macos/Controller.swift) | 窗口、导入、去重、浏览器和剪贴板交互 |
+| [界面](macos/Workspace.swift) · [内嵌平台](macos/Platform.swift) | 登录、导航、分平台存储和选区截图 |
+| [Codex 搜索](macos/CodexSearch.swift) | CLI 发现、认证方式、搜索词与候选作品校验 |
 | [判断逻辑](macos/Engine.swift) | 搜索链接、OCR、分类和答复模板 |
 | [构建脚本](macos/build.sh) · [回归用例](macos/tests/Checks.swift) | 构建、签名和本地行为检查 |
 
 ## 本地检查
 
-在仓库根目录执行以下命令。测试使用内置样例和内存中生成的中文图片，不需要平台账号，不会发布消息。
+在仓库根目录执行以下命令。测试使用内置样例、内存中的中文图片和模拟 CLI，覆盖分类、链接过滤、密钥传递、超时和跨平台切换，不需要真实账号或密钥。
 
 ```bash
 mkdir -p macos/build
-swiftc -module-cache-path macos/build-cache macos/Engine.swift macos/Controller.swift macos/tests/Checks.swift -o macos/build/checks
+swiftc -module-cache-path macos/build-cache macos/{Engine,Controller,Platform,CodexSearch,Workspace}.swift macos/tests/Checks.swift -o macos/build/checks
 macos/build/checks
 ```

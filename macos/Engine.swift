@@ -11,10 +11,38 @@ enum Site: String, CaseIterable, Identifiable {
         guard !q.isEmpty, let escaped=q.addingPercentEncoding(withAllowedCharacters:CharacterSet(charactersIn:"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~")) else{return nil}
         return URL(string: self == .red ? "https://www.xiaohongshu.com/search_result?keyword="+escaped : "https://www.douyin.com/search/"+escaped)
     }
+    var startPage: URL {
+        URL(string: self == .red ? "https://www.xiaohongshu.com/explore" : "https://www.douyin.com/")!
+    }
+    func allows(_ url: URL) -> Bool {
+        guard url.scheme?.lowercased()=="https", let h=url.host?.lowercased(),
+              url.user == nil, url.password == nil, url.port == nil else { return false }
+        let domains = self == .red ? ["xiaohongshu.com","xhslink.com"] : ["douyin.com","iesdouyin.com"]
+        return domains.contains { h == $0 || h.hasSuffix("." + $0) }
+    }
+    func isWork(_ url: URL) -> Bool {
+        guard allows(url) else {return false}
+        let h = url.host?.lowercased() ?? ""
+        if self == .red {
+            return (["www.xiaohongshu.com","xiaohongshu.com"].contains(h)
+                && url.path.has("^/(explore|discovery/item|search_result)/[a-z0-9]{12,36}/?$"))
+                || (["www.xhslink.com","xhslink.com"].contains(h) && url.path.has("^/(a/)?[a-z0-9_-]{5,48}/?$"))
+        }
+        return (["www.douyin.com","douyin.com","www.iesdouyin.com"].contains(h)
+            && url.path.has("^/(share/)?(video|note)/[0-9]{3,30}/?$"))
+            || (h=="v.douyin.com" && url.path.has("^/[a-z0-9_-]{5,48}/?$"))
+    }
     func source(_ raw:String) -> URL? {
-        guard let u=URL(string: raw.trimmingCharacters(in:.whitespacesAndNewlines)), u.scheme?.lowercased()=="https", let h=u.host?.lowercased(), u.user==nil, u.password==nil, u.port==nil,!u.path.isEmpty,u.path != "/" else{return nil}
-        let valid = self == .red ? ["www.xiaohongshu.com","xiaohongshu.com","xhslink.com","www.xhslink.com"] : ["www.douyin.com","douyin.com","v.douyin.com","www.iesdouyin.com"]
-        return valid.contains(h) ? u : nil
+        guard let u=URL(string:raw.trim), allows(u),
+              let components=URLComponents(url:u,resolvingAgainstBaseURL:false) else{return nil}
+        let fields=components.queryItems ?? []
+        let forbidden = ["code","token","auth","access_token","state","refresh_token","authorization"]
+        guard !fields.contains(where:{forbidden.contains($0.name.lowercased())}), u.fragment == nil else{return nil}
+        if self == .dy, u.host == "www.douyin.com",
+           let modal=fields.first(where:{$0.name == "modal_id"})?.value, modal.has("^[0-9]{10,24}$") {
+            return URL(string:"https://www.douyin.com/video/"+modal)
+        }
+        return isWork(u) ? u : nil
     }
 }
 enum Origin: String, CaseIterable, Identifiable {

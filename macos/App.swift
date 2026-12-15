@@ -11,7 +11,7 @@ class ApplicationDelegate:NSObject,NSApplicationDelegate {
     @StateObject var store=Store()
     var body:some Scene {
         Window("镜架定制 · 公开答疑",id:"main"){
-            Desk(s:store)
-        }.defaultSize(width:1100,height:790)
+            Desk(s:store).onDisappear { store.cancelSearch(); store.apiKey="" }
+        }.defaultSize(width:1280,height:820)
     }
 }
