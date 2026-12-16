@@ -1,0 +1,142 @@
+import AppKit
+import WebKit
+
+/// Real WKWebView with local fixtures. No cookies, remote pages, OpenAI calls or clipboard writes.
+@main struct StationChecks {
+  @MainActor static func main() {
+    _ = NSApplication.shared
+    NSApp.setActivationPolicy(.accessory)
+    Task { @MainActor in
+      do {
+        try await check()
+        print("Passed in-app search checks.")
+        exit(0)
+      } catch {
+        print("Station check failed", error)
+        exit(1)
+      }
+    }
+    NSApp.run()
+  }
+
+  struct Failure: Error { let reason: String }
+
+  @MainActor static func wait(_ label: String, until done: () -> Bool) async throws {
+    for _ in 0..<100 {
+      if done() { return }
+      try await Task.sleep(for: .milliseconds(100))
+    }
+    throw Failure(reason: label)
+  }
+
+  @MainActor static func check() async throws {
+    let window = NSWindow(
+      contentRect: NSRect(x: -4000, y: 0, width: 1000, height: 720),
+      styleMask: [.borderless], backing: .buffered, defer: false)
+    let clip = NSPasteboard.general.changeCount
+    for site in Site.allCases {
+      let store = Store(persistent: false)
+      store.switchPlatform(site)
+      let page = store.page
+      let web = page.web
+      window.contentView = web
+      window.orderBack(nil)
+      web.loadHTMLString(fixture(site), baseURL: site.startPage)
+      try await wait("fixture load") { !web.isLoading && web.url == site.startPage }
+      let term = "定制镜框 & '测' #1"
+      store.openSearch(term)
+      try await wait("login prompt") { store.searchStatus.contains("请在下方登录") }
+      guard web.url == site.startPage else {
+        throw Failure(reason: "left search form during login")
+      }
+      let before = try await web.evaluateJavaScript("sent.length") as? Int
+      precondition(before == 0)
+      _ = try await web.evaluateJavaScript("document.querySelector('aside').remove();true")
+      try await wait("automatic submit and collection") {
+        !store.searching && store.entries.count == 1
+      }
+      let sent = try await web.evaluateJavaScript("sent") as? [String]
+      precondition(sent == [term])
+      let item = store.entries[0]
+      precondition(item.origin == .post && item.stage == .reply && !item.draft.isEmpty)
+      precondition(item.site == site && item.url?.host == site.startPage.host)
+      precondition(item.url?.query == nil && store.raw.isEmpty && store.link.isEmpty)
+      precondition(NSPasteboard.general.changeCount == clip)
+      print(site.rawValue, "login pause, auto-resume, exact search, queue and draft passed")
+      // Run the real Codex completion handler against a deterministic CLI and two successive searches.
+      let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+      try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: false)
+      defer { try? FileManager.default.removeItem(at: dir) }
+      let cli = dir.appendingPathComponent("codex")
+      try Data(
+        """
+        #!/bin/sh
+        cat > /dev/null
+        echo '{"keywords":["镜架停产","镜架停产","窄镜架"],"pages":[]}' > result.json
+        """.utf8
+      ).write(to: cli)
+      try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: cli.path)
+      store.executable = cli.path
+      store.raw = "保留原稿"
+      store.research()
+      try await wait("CLI to sequential searches") { !store.searching }
+      let terms = try await web.evaluateJavaScript("sent") as? [String]
+      guard terms == [term, "镜架停产", "窄镜架"], store.entries.count == 3,
+        store.retryTerms.isEmpty, store.raw == "保留原稿"
+      else { throw Failure(reason: store.searchStatus) }
+      store.openSearch("窄镜架")
+      try await wait("reuse matching page") { !store.searching }
+      precondition(store.entries.count == 3)
+      _ = try await web.evaluateJavaScript(
+        """
+        document.body.insertAdjacentHTML('afterbegin','<div id="captcha_container">安全验证</div>');true
+        """)
+      store.openSearch("取消测试")
+      try await wait("verification") { store.searchStatus.contains("完成平台验证") }
+      store.switchPlatform(site == .red ? .dy : .red)
+      _ = try await web.evaluateJavaScript(
+        "document.getElementById('captcha_container').remove();true")
+      try await Task.sleep(for: .milliseconds(650))
+      let count = try await web.evaluateJavaScript("sent.length") as? Int
+      precondition(!store.searching && store.entries.count == 3 && count == 3)
+      precondition(NSPasteboard.general.changeCount == clip)
+      print(
+        site.rawValue,
+        "Codex batch, deduplication, verification, cancellation and draft preservation passed")
+    }
+    withExtendedLifetime(window) {}
+  }
+
+  static func fixture(_ site: Site) -> String {
+    let red = site == .red
+    let login = red ? "class='login-modal'" : "id='douyin-login-new-id'"
+    let input = red ? "id='search-input'" : "data-e2e='searchbar-input'"
+    let button = red ? "class='search-icon'" : "data-e2e='searchbar-button'"
+    let path = red ? "/search_result?keyword=" : "/search/"
+    let card = red ? "class='note-item'" : "data-e2e='search-card'"
+    let title = red ? "class='title'" : "data-e2e='video-desc'"
+    let link = red ? "/search_result/123456789012345678901234" : "/video/123456789012"
+    return """
+      <!doctype html><meta charset="utf-8">
+      <meta http-equiv="Content-Security-Policy" content="default-src 'none';script-src 'unsafe-inline'">
+      <aside \(login)><form>扫码登录</form></aside>
+      <header><div class="input-box"><input \(input)><button \(button)>搜索</button></div></header>
+      <main></main><script>
+      const sent=[], field=document.querySelector('input'), results=document.querySelector('main');
+      let model='';
+      field.oninput=()=>model=field.value;
+      document.querySelector('button').onclick=()=>{
+        sent.push(model);
+        history.replaceState({},'', '\(path)'+encodeURIComponent(model));
+        const card=(id, text, prefix="") =>
+          `<section \(card)><a href="${prefix}\(link)${id}?tracking=1"><span \(title)>${text}</span></a></section>`;
+        setTimeout(()=>results.innerHTML=
+          card(sent.length, "想定制一副155mm宽的镜框，能做吗？")+
+          card(1, "想定制一副155mm宽的镜框，能做吗？")+
+          card(8, "验光单能定做镜架吗？")+
+          card(9, "想定做一副155mm宽的镜框，多少钱？", "https://example.org"), 800);
+      };
+      </script>
+      """
+  }
+}

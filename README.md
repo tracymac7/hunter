@@ -1,6 +1,6 @@
 # Hunter · 镜架答疑助手
 
-Hunter 帮助定制镜架商家从小红书和抖音的公开讨论中识别求助，起草有用的回答。1.1 版把平台登录、Codex 搜索、浏览、框选识别和答疑放进同一个 Mac 窗口。普通个人号可在平台网页自行登录，浏览、核对和发布由人完成。
+Hunter 帮助定制镜架商家从小红书和抖音的公开讨论中识别求助，起草有用的回答。1.2 版在一个 Mac 窗口中依次提交搜索词，读取结果页已呈现的作品标题，去重、初筛并起草答复。普通个人号可在平台网页自行登录，核对原帖后再手动发布。
 
 举个例子，面对「想定制一副 155 mm 宽的镜框，预算 800 元，能做吗？」，助手会把它排入「待答疑」，建议先核对总宽的量法和报价范围。「镜架断了，后来已经配好了」会被过滤。示例均为虚构内容。
 
@@ -25,10 +25,10 @@ open docs/eyewear-pilot.html
 
 ## 使用流程
 
-1. 选择小红书或抖音，点「平台首页 · 登录」。在官方页面按提示扫码或验证。两个平台分别保留站点数据。
-2. 输入不含个人信息的主题，点「Codex 搜索」。CLI 检索公开网页，返回候选搜索词和可能的作品链接。应用通常会在内嵌页打开第一组词。也可以直接在左侧搜任意词。
-3. 搜索结果受账号、平台和网络影响。跳回首页、超时或报错时，可复制关键词并在内嵌首页的搜索框继续操作。
-4. 点「框选识别」拖选可处理的文字。按一条发言一行校对，再点「筛选需求并起草回复」。
+1. 选小红书或抖音，输入产品和目标需求，点一次「Codex 搜索」。应用使用 CLI 生成搜索词，自动在当前平台逐词搜索。已有单个关键词时，用「直接站内搜索」按回车或点「搜索」。
+2. 仅在网站要求时在内嵌页登录或完成验证，应用会等待并继续。网页长时间无响应时可点「继续未完成的搜索」。不需要复制关键词。
+3. 每个词最多读取 20 张已呈现的结果卡片。确认页面与关键词匹配后，在本机按作品去重、过滤和拟稿。标题只是候选信号，需回到原帖核实语境。
+4. 需要补充原文或评论时，可手动框选识别并校对，再点「筛选需求并起草回复」。
 5. 从「答疑队列」编辑草稿，复制并在当前应用里回到原帖，手动答复。
 
 Hunter 不自动抓取评论、发评或发送私信。搜索时会向 Codex 发送主题和平台名称。截图识别、分类和拟稿在本机完成。队列关窗清空，网站登录数据和剪贴板需单独管理。
@@ -41,17 +41,20 @@ Hunter 不自动抓取评论、发评或发送私信。搜索时会向 Codex 发
 | [操作说明](docs/usage.md) | 截图、校对、分组、回到原帖，以及误判处理 |
 | [两周试跑手册](docs/eyewear-pilot.html) | 24 个候选词、8 个判断样例、4 种来源和成本测算，包含后续方案 |
 | [应用入口](macos/App.swift) · [工作台](macos/Controller.swift) | 窗口、导入、去重、浏览器和剪贴板交互 |
-| [界面](macos/Workspace.swift) · [内嵌平台](macos/Platform.swift) | 登录、导航、分平台存储和选区截图 |
+| [界面](macos/Workspace.swift) · [内嵌平台](macos/Platform.swift) · [自动搜索](macos/StationSearch.swift) | 登录、导航、分平台存储和选区截图 |
 | [Codex 搜索](macos/CodexSearch.swift) | CLI 发现、认证方式、搜索词与候选作品校验 |
 | [判断逻辑](macos/Engine.swift) | 搜索链接、OCR、分类和答复模板 |
 | [构建脚本](macos/build.sh) · [回归用例](macos/tests/Checks.swift) | 构建、签名和本地行为检查 |
 
 ## 本地检查
 
-在仓库根目录执行以下命令。测试使用内置样例、内存中的中文图片和模拟 CLI，覆盖分类、链接过滤、密钥传递、超时和跨平台切换，不需要真实账号或密钥。
+在仓库根目录执行以下命令。测试使用内置样例、内存中的中文图片和模拟 CLI，覆盖分类、链接过滤、密钥传递、超时和跨平台切换，不需要真实账号或密钥。StationChecks 使用本地测试页和实际 WebKit 验证自动提交、登录等待、批量搜索、队列入库、取消和剪贴板保护，不能代表平台线上结果。
 
 ```bash
 mkdir -p macos/build
-swiftc -module-cache-path macos/build-cache macos/{Engine,Controller,Platform,CodexSearch,Workspace}.swift macos/tests/Checks.swift -o macos/build/checks
-macos/build/checks
+files=(macos/{Engine,Platform,StationSearch,CodexSearch,Controller,Workspace}.swift)
+for test in Checks StationChecks; do
+  swiftc -module-cache-path macos/build-cache "${files[@]}" "macos/tests/$test.swift" -o "macos/build/$test"
+  "macos/build/$test"
+done
 ```

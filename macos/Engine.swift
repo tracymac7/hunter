@@ -6,11 +6,6 @@ import Vision
 enum Site: String, CaseIterable, Identifiable {
     case red = "小红书", dy = "抖音"
     var id:String { rawValue }
-    func search(_ word:String) -> URL? {
-        let q=word.trimmingCharacters(in:.whitespacesAndNewlines)
-        guard !q.isEmpty, let escaped=q.addingPercentEncoding(withAllowedCharacters:CharacterSet(charactersIn:"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~")) else{return nil}
-        return URL(string: self == .red ? "https://www.xiaohongshu.com/search_result?keyword="+escaped : "https://www.douyin.com/search/"+escaped)
-    }
     var startPage: URL {
         URL(string: self == .red ? "https://www.xiaohongshu.com/explore" : "https://www.douyin.com/")!
     }

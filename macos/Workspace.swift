@@ -125,16 +125,19 @@ private struct SiteContent: View {
     VStack(alignment: .leading, spacing: 0) {
       HStack(spacing: 9) {
         Button {
+          s.cancelSearch()
           page.web.goBack()
         } label: {
           Image(systemName: "chevron.left")
         }.help("后退")
         Button {
+          s.cancelSearch()
           page.web.goForward()
         } label: {
           Image(systemName: "chevron.right")
         }.help("前进")
         Button {
+          s.cancelSearch()
           page.retryPage()
         } label: {
           Image(systemName: "arrow.clockwise")
@@ -150,7 +153,7 @@ private struct SiteContent: View {
           page.open(page.site.startPage)
         }
         Button(s.capturing ? "取消框选" : "框选识别") { s.capturing.toggle() }
-          .disabled(!page.didOpen || s.busy || page.loading && page.host.isEmpty)
+          .disabled(s.searching || !page.didOpen || s.busy || page.loading && page.host.isEmpty)
         Menu {
           Button("关联当前作品") { s.saveCurrentLink() }
           Button("放大网页") { page.web.pageZoom = min(1.5, page.web.pageZoom + 0.1) }
@@ -164,18 +167,23 @@ private struct SiteContent: View {
       }.padding(.horizontal, 14).frame(height: 46).background(.white)
         .disabled(page.clearing)
       Divider()
-      if let notice = page.notice {
+      if s.searching || !s.retryTerms.isEmpty {
+        HStack(spacing: 10) {
+          if s.searching { ProgressView().controlSize(.small) }
+          Text(s.searchStatus).lineLimit(3).fixedSize(horizontal: false, vertical: true)
+          Spacer()
+          if s.searching {
+            Button("停止") { s.cancelSearch() }
+          } else {
+            Button("继续未完成的搜索") { s.runTerms(s.retryTerms) }
+            Button("关闭") { s.cancelSearch() }
+          }
+        }.padding(12).background(accent.opacity(0.08))
+      }
+      if let notice = page.notice, s.retryTerms.isEmpty {
         HStack {
           Text(notice).fixedSize(horizontal: false, vertical: true)
           Spacer()
-          if let keyword = page.pendingTerm {
-            Button("重试搜索") { page.retrySearch() }
-            Button("复制词并进入首页") {
-              copyText(keyword)
-              page.open(page.site.startPage)
-              s.info = "关键词已复制。可在平台首页的搜索框按 ⌘V，再按回车。"
-            }
-          }
           Button("关闭") { page.notice = nil }
         }
         .font(.callout).padding(10).background(.orange.opacity(0.12))
@@ -191,7 +199,7 @@ private struct SiteContent: View {
           Image(systemName: "rectangle.connected.to.line.below").font(.system(size: 36))
             .foregroundStyle(accent)
           Text("在 Hunter 内浏览" + page.site.rawValue).font(.title2.bold())
-          Text("从左侧发起搜索，或打开平台首页后点「登录」。\n扫码和短信验证在平台自己的页面完成，以页面提供的方式为准。")
+          Text("输入产品需求，点「Codex 搜索」自动逐词查找并筛选作品。\n如需扫码或短信验证，在这里完成后会继续搜索。")
             .multilineTextAlignment(.center).foregroundStyle(.secondary).lineSpacing(4)
           Button("打开" + page.site.rawValue + "首页") { page.open(page.site.startPage) }
             .buttonStyle(.borderedProminent).tint(accent).controlSize(.large).disabled(
@@ -245,10 +253,11 @@ private struct SearchPane: View {
           ? (s.apiMode ? "仅发送主题与平台名，API 单独计费。" : "复用 CLI 登录，仅发送主题与平台名。") : s.searchStatus
       )
       .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+      Text("自动逐词搜索，筛选结果页的作品标题并起草答复。不会自动发布。")
+        .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
       if let plan = s.plans[s.site] {
         ForEach(plan.terms, id: \.self) { term in
           Button {
-            s.cancelSearch()
             s.openSearch(term)
           } label: {
             HStack {
@@ -258,7 +267,10 @@ private struct SearchPane: View {
               Image(systemName: "arrow.up.right")
             }
             .contentShape(Rectangle())
-          }.buttonStyle(.plain).foregroundStyle(accent)
+          }.buttonStyle(.plain).foregroundStyle(accent).disabled(s.searching)
+        }
+        if !s.searching && plan.terms.count > 1 {
+          Button("重新搜索全部 \(plan.terms.count) 组词") { s.runTerms(plan.terms) }
         }
         if !plan.pages.isEmpty {
           DisclosureGroup("候选公开作品 · 需核实") {
@@ -278,25 +290,17 @@ private struct SearchPane: View {
         Text("直接站内搜索").font(.headline)
         Spacer()
         Menu("词库") { ForEach(terms, id: \.self) { w in Button(w) { s.searchWord = w } } }
-          .fixedSize()
+          .fixedSize().disabled(s.searching)
       }
       HStack {
         TextField("输入搜索词", text: $s.searchWord).textFieldStyle(.roundedBorder)
           .onSubmit {
-            s.cancelSearch()
             s.openSearch(s.searchWord)
           }
         Button("搜索") {
-          s.cancelSearch()
           s.openSearch(s.searchWord)
         }.disabled(s.searchWord.trim.isEmpty)
-        Button {
-          copyText(s.searchWord)
-          s.info = "已复制关键词，可粘贴至当前页面的搜索框。"
-        } label: {
-          Image(systemName: "doc.on.doc")
-        }.disabled(s.searchWord.trim.isEmpty).help("复制搜索词")
-      }
+      }.disabled(s.searching)
     }
   }
 }
@@ -347,10 +351,11 @@ private struct Queue: View {
         Spacer()
         Image(systemName: "bubble.left.and.text.bubble.right").font(.system(size: 30))
           .foregroundStyle(accent)
-        Text(s.entries.isEmpty ? "从站内浏览页框选问题，或在左侧粘贴发言。" : "这组暂时没有内容。").foregroundStyle(.secondary)
+        Text(s.entries.isEmpty ? "发起搜索后，符合条件的标题会自动进入队列。也可框选或导入发言。" : "这组暂时没有内容。").foregroundStyle(
+          .secondary)
         if s.entries.isEmpty {
           Button("载入示例") { s.loadSamples() }.disabled(
-            s.busy || !s.raw.trim.isEmpty || !s.link.trim.isEmpty)
+            s.searching || s.busy || !s.raw.trim.isEmpty || !s.link.trim.isEmpty)
         }
         Spacer()
       } else {
@@ -374,7 +379,13 @@ struct Desk: View {
       HStack(spacing: 14) {
         Image(systemName: "eyeglasses").font(.system(size: 26, weight: .medium)).foregroundStyle(
           accent)
-        Text("Hunter").font(.title2.bold())
+        HStack(alignment: .firstTextBaseline, spacing: 5) {
+          Text("Hunter").font(.title2.bold())
+          Text(
+            Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? ""
+          )
+          .font(.caption).foregroundStyle(.secondary)
+        }
         Divider().frame(height: 20)
         Picker("平台", selection: Binding(get: { s.site }, set: { s.switchPlatform($0) })) {
           ForEach(Site.allCases) { site in Text(site.rawValue).tag(site) }
@@ -386,7 +397,7 @@ struct Desk: View {
         }.pickerStyle(.segmented).labelsHidden().frame(width: 230)
         Spacer()
         Button("载入示例") { s.loadSamples() }.disabled(
-          s.busy || !s.raw.trim.isEmpty || !s.link.trim.isEmpty)
+          s.searching || s.busy || !s.raw.trim.isEmpty || !s.link.trim.isEmpty)
         Button("清空工作区") { clear = true }.disabled(s.busy)
       }.padding(.horizontal, 20).frame(height: 57).background(.white)
       Divider()
@@ -395,7 +406,7 @@ struct Desk: View {
           VStack(alignment: .leading, spacing: 16) {
             SearchPane(s: s)
             Divider()
-            ImportPane(s: s)
+            ImportPane(s: s).disabled(s.searching)
           }.padding(18)
         }.frame(width: 334).background(.white)
         Divider()
@@ -410,7 +421,10 @@ struct Desk: View {
     }.background(cream).frame(minWidth: 1020, minHeight: 690).preferredColorScheme(.light)
       .onChange(of: s.destination) { _, new in
         s.capturing = false
-        if new == .review { s.page.web.pauseAllMediaPlayback(completionHandler: nil) }
+        if new == .review {
+          s.cancelSearch()
+          s.page.web.pauseAllMediaPlayback(completionHandler: nil)
+        }
       }
       .sheet(isPresented: $s.configuring) { CodexSettings(s: s) }
       .alert("清空工作区？", isPresented: $clear) {

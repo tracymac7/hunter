@@ -25,7 +25,7 @@ struct Checks {
         precondition(Site.red.source("https://www.xiaohongshu.com.example.org/post") == nil)
         precondition(Site.dy.source("javascript:alert(1)") == nil)
         precondition(Site.dy.source("https://www.douyin.com/video/123") != nil)
-        precondition(Site.red.search("abc&123 #")?.absoluteString.hasSuffix("abc%26123%20%23") == true)
+        precondition(!Site.red.allows(URL(string: "http://www.xiaohongshu.com/search_result?keyword=test")!))
 
         let cases: [(String, Stage?)] = [
             ("旧镜框停产了，请勿联系", .skip),

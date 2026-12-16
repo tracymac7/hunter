@@ -48,9 +48,15 @@ func copyText(_ value: String) {
   @Published var plans: [Site: SearchPlan] = [:]
   @Published var searchStatus = ""
   @Published private(set) var searching = false
+  @Published private(set) var retryTerms: [String] = []
+  private var stationTask: Task<Void, Never>?
   private var activeSearch: Task<SearchPlan, Error>?
   private var searchTicket = UUID()
   private var pages: [Site: PlatformPage] = [:]
+  private let persistent: Bool
+  init(persistent: Bool = true) {
+    self.persistent = persistent
+  }
   private struct ImportDraft {
     var raw = "", link = "", searchWord = terms[0]
     var origin = Origin.comment
@@ -58,7 +64,7 @@ func copyText(_ value: String) {
   private var imports: [Site: ImportDraft] = [:]
   var page: PlatformPage {
     if let p = pages[site] { return p }
-    let p = PlatformPage(site)
+    let p = PlatformPage(site, persistent: persistent)
     pages[site] = p
     return p
   }
@@ -84,10 +90,77 @@ func copyText(_ value: String) {
     page.open(url)
   }
   func openSearch(_ term: String) {
-    guard site.search(term) != nil else { return }
-    searchWord = term.trim
+    runTerms([term])
+  }
+  func runTerms(_ terms: [String]) {
+    guard !page.clearing else { return }
+    var seen = Set<String>()
+    let words = terms.map(\.trim).filter { !$0.isEmpty && seen.insert($0.lowercased()).inserted }
+    guard !words.isEmpty else { return }
+    cancelSearch()
+    guard words.allSatisfy({ $0.count <= 100 && !$0.has(#"[\p{C}]|sk-|https?://|[0-9]{7}"#) })
+    else {
+      searchStatus = "搜索词限 100 字，请勿输入链接、密钥或个人信息。"
+      return
+    }
     switchPlatform(site)
-    page.search(searchWord)
+    let selected = page
+    let ticket = searchTicket
+    searching = true
+    searchStatus = "正在启动站内搜索…"
+    stationTask = Task { [weak self] in
+      guard let self, ticket == searchTicket else { return }
+      defer {
+        if ticket == searchTicket {
+          searching = false
+          stationTask = nil
+        }
+      }
+      var added = 0
+      var found = Set<String>()
+      for (index, term) in words.enumerated() {
+        guard ticket == searchTicket, destination == .web, page === selected else { return }
+        searchWord = term
+        let header = "\(index + 1)/\(words.count) · \(term)"
+        do {
+          let results = try await StationSearch.run(term: term, page: selected) { progress in
+            guard self.searchTicket == ticket else { return }
+            let message = "\(header)  ·  \(progress)"
+            if self.searchStatus != message { self.searchStatus = message }
+          }
+          guard ticket == searchTicket, destination == .web, page === selected, !Task.isCancelled
+          else { return }
+          let unique = results.filter { found.insert($0.url.lastPathComponent).inserted }
+          added += enqueueTitles(unique)
+        } catch {
+          guard ticket == searchTicket, !Task.isCancelled else { return }
+          retryTerms = Array(words[index...])
+          let problem = (error as? StationProblem)?.message ?? "搜索已中断。"
+          searchStatus = "\(header) · \(problem) 已新增 \(added) 条。"
+          return
+        }
+      }
+      searchStatus = "完成 \(words.count) 组搜索 · 读取 \(found.count) 个作品标题 · 新增 \(added) 条候选"
+      if added > 0 {
+        stage = count(.reply) > 0 ? .reply : .watch
+      }
+    }
+  }
+  private func enqueueTitles(_ hits: [PublicHit]) -> Int {
+    var known = Set(
+      entries.compactMap {
+        $0.site == site && $0.origin == .post ? $0.url?.lastPathComponent : nil
+      })
+    var added = 0
+    for hit in hits where known.insert(hit.url.lastPathComponent).inserted {
+      guard let entry = engine.judge(hit.title, site: site, origin: .post, url: hit.url),
+        entry.stage == .reply || entry.stage == .watch
+      else { continue }
+      entries.append(entry)
+      added += 1
+    }
+    if added > 0 { entries.sort { $0.rank > $1.rank } }
+    return added
   }
   func saveCurrentLink() {
     guard let current = page.web.url, let u = site.source(current.absoluteString) else {
@@ -98,14 +171,22 @@ func copyText(_ value: String) {
     info = "已关联当前作品。筛选后可从答疑队列返回。"
   }
   func cancelSearch() {
-    if searching { searchStatus = "已取消 Codex 搜索。" }
+    if searching {
+      searchStatus = "搜索已停止，已筛选的候选仍保留在队列中。"
+    } else if !retryTerms.isEmpty {
+      searchStatus = ""
+    }
+    stationTask?.cancel()
+    stationTask = nil
+    retryTerms = []
     searchTicket = UUID()
     activeSearch?.cancel()
     activeSearch = nil
     searching = false
   }
   func research() {
-    guard !searching else { return }
+    guard !searching, !page.clearing else { return }
+    retryTerms = []
     let request = CodexQuery(
       program: executable, apiKey: apiMode ? apiKey.trim : nil, site: site, topic: topic.trim)
     do { try request.validate() } catch {
@@ -136,10 +217,9 @@ func copyText(_ value: String) {
           ? "已生成 \(plan.terms.count) 组词，未返回可打开的作品。"
           : "已生成 \(plan.terms.count) 组词和 \(plan.pages.count) 条候选链接。"
         if self.site == request.site, self.destination == .web, self.topic.trim == request.topic,
-          !self.capturing, !self.configuring, !self.page.clearing, self.page.web.url == before,
-          let first = plan.terms.first
+          !self.capturing, !self.configuring, !self.page.clearing, self.page.web.url == before
         {
-          self.openSearch(first)
+          self.runTerms(plan.terms)
         }
       case .failure(let problem):
         self.searchStatus = (problem as? CLIProblem)?.rawValue ?? CLIProblem.request.rawValue

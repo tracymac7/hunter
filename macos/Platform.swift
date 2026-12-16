@@ -33,30 +33,7 @@ private final class PlatformWebView: WKWebView {
   @Published private(set) var didOpen = false
   @Published private(set) var clearing = false
   @Published var notice: String?
-  @Published private(set) var pendingTerm: String?
-  private var expectedSearch = false
   private var firstRequest: URL?
-  private var slowSearch: Task<Void, Never>?
-  private func resetSearch() {
-    slowSearch?.cancel()
-    slowSearch = nil
-    pendingTerm = nil
-    expectedSearch = false
-  }
-  func search(_ term: String) {
-    guard let url = site.search(term), !clearing else { return }
-    open(url)
-    pendingTerm = term
-    expectedSearch = true
-    slowSearch = Task { [weak self] in
-      do { try await Task.sleep(nanoseconds: 12_000_000_000) } catch { return }
-      guard let self, self.expectedSearch, self.notice == nil else { return }
-      self.notice = "搜索页响应较慢。可重试，或复制搜索词后在首页的搜索框中粘贴。"
-    }
-  }
-  func retrySearch() {
-    if let term = pendingTerm { search(term) }
-  }
   func retryPage() {
     if let url = web.url, site.allows(url) {
       web.reload()
@@ -95,7 +72,6 @@ private final class PlatformWebView: WKWebView {
     guard !clearing, site.allows(url) else { return }
     notice = nil
     didOpen = true
-    resetSearch()
     firstRequest = url
     web.load(URLRequest(url: url, timeoutInterval: 35))
   }
@@ -103,7 +79,6 @@ private final class PlatformWebView: WKWebView {
     guard !clearing else { return }
     clearing = true
     notice = nil
-    resetSearch()
     firstRequest = nil
     web.stopLoading()
     web.navigationDelegate = nil
@@ -146,7 +121,11 @@ private final class PlatformWebView: WKWebView {
       return
     }
     guard site.allows(target) else {
-      if action.navigationType == .linkActivated { notice = "已阻止跳往其他网站或外部 App。请使用站内网页功能。" }
+      if target.scheme == "http", target.host == site.startPage.host {
+        notice = "平台尝试跳转到未加密的页面，已停止加载。"
+      } else if action.navigationType == .linkActivated {
+        notice = "已阻止跳往其他网站或外部 App。请使用站内网页功能。"
+      }
       decisionHandler(.cancel)
       return
     }
@@ -166,8 +145,7 @@ private final class PlatformWebView: WKWebView {
     {
       decisionHandler(.cancel)
       loading = false
-      expectedSearch = false
-      notice = "平台返回 HTTP \(http.statusCode)。请重试或进入首页搜索。"
+      notice = "平台返回 HTTP \(http.statusCode)，请稍后重试。"
       return
     }
     let valid = !response.isForMainFrame || response.response.url.map(site.allows) == true
@@ -179,14 +157,6 @@ private final class PlatformWebView: WKWebView {
   }
   func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
     loading = false
-    if expectedSearch {
-      expectedSearch = false
-      if webView.url?.path.hasPrefix("/search") == true {
-        notice = nil
-      } else {
-        notice = "平台未进入结果页。请先在网页内登录，或复制关键词后使用网页搜索框。"
-      }
-    }
   }
   private func failed(_ error: Error) {
     loading = false
