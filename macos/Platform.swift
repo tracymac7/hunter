@@ -11,6 +11,9 @@ extension Site {
 
 // Avoid the system WebKit context actions for launching another app.
 private final class PlatformWebView: WKWebView {
+  override var acceptsFirstResponder: Bool {
+    !(superview is CodeViewport) && super.acceptsFirstResponder
+  }
   override func willOpenMenu(_ menu: NSMenu, with event: NSEvent) {
     super.willOpenMenu(menu, with: event)
     for item in menu.items {
@@ -33,6 +36,8 @@ private final class PlatformWebView: WKWebView {
   @Published private(set) var didOpen = false
   @Published private(set) var clearing = false
   @Published var notice: String?
+  @Published var account: RedAccount = .unknown
+  var refreshCode = false
   private var firstRequest: URL?
   func retryPage() {
     if let url = web.url, site.allows(url) {
@@ -78,6 +83,8 @@ private final class PlatformWebView: WKWebView {
   func clearLogin() async {
     guard !clearing else { return }
     clearing = true
+    account = .unknown
+    refreshCode = false
     notice = nil
     firstRequest = nil
     web.stopLoading()
@@ -152,6 +159,7 @@ private final class PlatformWebView: WKWebView {
     decisionHandler(valid && response.canShowMIMEType ? .allow : .cancel)
   }
   func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
+    if account.crop != nil { account = .checking }
     loading = true
     notice = nil
   }
@@ -183,6 +191,9 @@ private final class PlatformWebView: WKWebView {
 
 struct WebPanel: NSViewRepresentable {
   let web: WKWebView
-  func makeNSView(context: Context) -> WKWebView { web }
+  func makeNSView(context: Context) -> WKWebView {
+    web.removeFromSuperview()
+    return web
+  }
   func updateNSView(_ nsView: WKWebView, context: Context) {}
 }

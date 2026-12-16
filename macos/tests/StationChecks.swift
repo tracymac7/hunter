@@ -1,4 +1,5 @@
 import AppKit
+import SwiftUI
 import WebKit
 
 /// Real WKWebView with local fixtures. No cookies, remote pages, OpenAI calls or clipboard writes.
@@ -39,24 +40,65 @@ import WebKit
       store.switchPlatform(site)
       let page = store.page
       let web = page.web
-      window.contentView = web
+      if site == .red {
+        window.contentView = NSHostingView(rootView: Desk(s: store))
+      } else {
+        window.contentView = web
+      }
       window.orderBack(nil)
       web.loadHTMLString(fixture(site), baseURL: site.startPage)
       try await wait("fixture load") { !web.isLoading && web.url == site.startPage }
       let term = "定制镜框 & '测' #1"
-      store.openSearch(term)
-      try await wait("login prompt") { store.searchStatus.contains("请在下方登录") }
+      if site == .red {
+        // No CLI or site search before explicit account confirmation, even after closing a prompt.
+        store.executable = "/missing-codex"
+        store.research()
+        try await wait("native sign in") { page.account.crop?.width == 128 }
+        try await wait("clipped native code") {
+          web.superview is CodeViewport && web.visibleRect == page.account.crop
+        }
+        precondition(store.searching && !store.configuring && store.plans.isEmpty)
+        _ = try await web.evaluateJavaScript(
+          "document.querySelector('.qrcode').append('二维码已过期');true")
+        try await wait("expired") { page.account == .expired && page.account.crop == nil }
+        _ = try await web.evaluateJavaScript("document.querySelector('aside').hidden=true;true")
+        try await Task.sleep(for: .milliseconds(1150))
+        precondition(store.searching && !store.configuring && page.account != .connected)
+        store.cancelSearch()
+        precondition(!store.searching && page.account == .unknown)
+        _ = try await web.evaluateJavaScript(
+          """
+          document.querySelector('aside').hidden=false;
+          document.querySelector('.qrcode').lastChild.remove();true
+          """)
+        store.configureAccount()
+        try await wait("account settings") { store.accountOnly && page.account.crop != nil }
+        store.cancelSearch()
+        store.openSearch(term)
+        try await wait("direct login") { page.account.crop != nil }
+        _ = try await web.evaluateJavaScript("document.querySelector('aside').append('扫码成功');true")
+        try await wait("confirm on phone") { page.account == .confirm && page.account.crop == nil }
+        print("Account settings, search preflight, expiry, dismiss and confirmation passed")
+      } else {
+        store.openSearch(term)
+        try await wait("login prompt") { store.searchStatus.contains("请在下方登录") }
+      }
       guard web.url == site.startPage else {
         throw Failure(reason: "left search form during login")
       }
       let before = try await web.evaluateJavaScript("sent.length") as? Int
       precondition(before == 0)
-      _ = try await web.evaluateJavaScript("document.querySelector('aside').remove();true")
+      _ = try await web.evaluateJavaScript(
+        "document.querySelector('aside').remove(); document.querySelector('nav').hidden=false; true"
+      )
       try await wait("automatic submit and collection") {
         !store.searching && store.entries.count == 1
       }
       let sent = try await web.evaluateJavaScript("sent") as? [String]
       precondition(sent == [term])
+      if site == .red {
+        precondition(!store.showingSite && page.account == .connected && web.visibleRect.width <= 1)
+      }
       let item = store.entries[0]
       precondition(item.origin == .post && item.stage == .reply && !item.draft.isEmpty)
       precondition(item.site == site && item.url?.host == site.startPage.host)
@@ -92,7 +134,14 @@ import WebKit
         document.body.insertAdjacentHTML('afterbegin','<div id="captcha_container">安全验证</div>');true
         """)
       store.openSearch("取消测试")
-      try await wait("verification") { store.searchStatus.contains("完成平台验证") }
+      try await wait("verification") {
+        site == .red ? page.account == .verify : store.searchStatus.contains("完成平台验证")
+      }
+      if site == .red {
+        try await wait("interactive platform verification") {
+          web.window != nil && !(web.superview is CodeViewport) && web.bounds.width > 400
+        }
+      }
       store.switchPlatform(site == .red ? .dy : .red)
       _ = try await web.evaluateJavaScript(
         "document.getElementById('captcha_container').remove();true")
@@ -119,7 +168,8 @@ import WebKit
     return """
       <!doctype html><meta charset="utf-8">
       <meta http-equiv="Content-Security-Policy" content="default-src 'none';script-src 'unsafe-inline'">
-      <aside \(login)><form>扫码登录</form></aside>
+      <aside \(login)><form>扫码登录</form><div class="qrcode"><canvas width="128" height="128"></canvas></div></aside>
+      <nav hidden class="side-bar"><a href="/user/profile/example">我</a></nav>
       <header><div class="input-box"><input \(input)><button \(button)>搜索</button></div></header>
       <main></main><script>
       const sent=[], field=document.querySelector('input'), results=document.querySelector('main');

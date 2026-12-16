@@ -133,7 +133,7 @@ enum StationSearch {
     var attempts = 0
     let clock = ContinuousClock()
     var deadline = clock.now + .seconds(24)
-    let limit = clock.now + .seconds(300)
+    var limit = clock.now + .seconds(300)
     var ready = 0
     while clock.now < deadline && clock.now < limit {
       try await Task.sleep(for: .milliseconds(350))
@@ -155,6 +155,17 @@ enum StationSearch {
       guard web === page.web else { throw CancellationError() }
       if web.url != url && snapshot.state != "submitted" { continue }
       if snapshot.state == "login" || snapshot.state == "verify" {
+        if page.site == .red {
+          try await page.requireRedLogin(progress: progress)
+          action = "check"
+          submitted = false
+          candidate = nil
+          ready = 0
+          deadline = clock.now + .seconds(24)
+          limit = clock.now + .seconds(300)
+          progress("登录已恢复，继续搜索")
+          continue
+        }
         progress(snapshot.state == "login" ? "请在下方登录，完成后自动继续" : "请在下方完成平台验证，随后自动继续")
         verification = true
         action = "check"

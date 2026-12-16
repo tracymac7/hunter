@@ -78,6 +78,7 @@ func copyText(_ value: String) {
       link = next.link
       searchWord = next.searchWord
       origin = next.origin
+      showingSite = false
       site = value
       searchStatus = ""
     }
@@ -87,12 +88,88 @@ func copyText(_ value: String) {
   func browse(_ url: URL, on platform: Site) {
     cancelSearch()
     switchPlatform(platform)
+    showingSite = true
     page.open(url)
   }
-  func openSearch(_ term: String) {
-    runTerms([term])
+  @Published private(set) var showingSite = false
+  @Published private(set) var accountOnly = false
+  private enum Intent {
+    case settings, research
+    case terms([String])
   }
-  func runTerms(_ terms: [String]) {
+  private var retryIntent: Intent?
+
+  func showPlatform() {
+    guard !searching, !page.clearing else { return }
+    capturing = false
+    showingSite = true
+    if !page.didOpen { page.open(site.startPage) }
+  }
+  func returnToDashboard() {
+    capturing = false
+    showingSite = false
+    page.web.pauseAllMediaPlayback(completionHandler: nil)
+  }
+  func configureAccount() {
+    guard site == .red, !searching else { return }
+    prepare(.settings)
+  }
+  func retryAccount() {
+    guard site == .red, !searching else { return }
+    prepare(retryIntent ?? .settings)
+  }
+  func research() { prepare(.research) }
+  func openSearch(_ term: String) { runTerms([term]) }
+  func runTerms(_ terms: [String]) { prepare(.terms(terms)) }
+
+  private func prepare(_ intent: Intent) {
+    guard !page.clearing, !busy else { return }
+    cancelSearch()
+    switchPlatform(site)
+    showingSite = false
+    let selected = page
+    let ticket = searchTicket
+    func start() {
+      switch intent {
+      case .settings:
+        searchStatus = "小红书已登录，可以开始搜索。"
+      case .research: startResearch()
+      case .terms(let words): startTerms(words)
+      }
+    }
+    guard site == .red else {
+      start()
+      return
+    }
+    if case .settings = intent { accountOnly = true }
+    searching = true
+    searchStatus = "正在检查小红书登录状态"
+    stationTask = Task { [weak self] in
+      guard let self, ticket == searchTicket else { return }
+      do {
+        try await selected.requireRedLogin { status in
+          guard ticket == self.searchTicket else { return }
+          if self.searchStatus != status { self.searchStatus = status }
+        }
+        guard ticket == searchTicket, selected === page, destination == .web, !Task.isCancelled
+        else { return }
+        stationTask = nil
+        searching = false
+        accountOnly = false
+        start()
+      } catch {
+        guard ticket == searchTicket, selected === page, !Task.isCancelled else { return }
+        let message = (error as? StationProblem)?.message ?? "小红书登录检查已中断。"
+        selected.account = .failed(message)
+        searchStatus = message
+        retryIntent = intent
+        searching = false
+        accountOnly = false
+        stationTask = nil
+      }
+    }
+  }
+  private func startTerms(_ terms: [String]) {
     guard !page.clearing else { return }
     var seen = Set<String>()
     let words = terms.map(\.trim).filter { !$0.isEmpty && seen.insert($0.lowercased()).inserted }
@@ -136,6 +213,10 @@ func copyText(_ value: String) {
           guard ticket == searchTicket, !Task.isCancelled else { return }
           retryTerms = Array(words[index...])
           let problem = (error as? StationProblem)?.message ?? "搜索已中断。"
+          if selected.site == .red && selected.account != .connected {
+            selected.account = .failed(problem)
+            retryIntent = .terms(retryTerms)
+          }
           searchStatus = "\(header) · \(problem) 已新增 \(added) 条。"
           return
         }
@@ -172,9 +253,15 @@ func copyText(_ value: String) {
   }
   func cancelSearch() {
     if searching {
-      searchStatus = "搜索已停止，已筛选的候选仍保留在队列中。"
+      searchStatus = accountOnly ? "已取消账号配置。" : "搜索已停止，已筛选的候选仍保留在队列中。"
     } else if !retryTerms.isEmpty {
       searchStatus = ""
+    }
+    retryIntent = nil
+    accountOnly = false
+    if let current = pages[site], site == .red {
+      current.refreshCode = false
+      if current.account != .connected { current.account = .unknown }
     }
     stationTask?.cancel()
     stationTask = nil
@@ -184,7 +271,7 @@ func copyText(_ value: String) {
     activeSearch = nil
     searching = false
   }
-  func research() {
+  private func startResearch() {
     guard !searching, !page.clearing else { return }
     retryTerms = []
     let request = CodexQuery(
@@ -219,7 +306,7 @@ func copyText(_ value: String) {
         if self.site == request.site, self.destination == .web, self.topic.trim == request.topic,
           !self.capturing, !self.configuring, !self.page.clearing, self.page.web.url == before
         {
-          self.runTerms(plan.terms)
+          self.startTerms(plan.terms)
         }
       case .failure(let problem):
         self.searchStatus = (problem as? CLIProblem)?.rawValue ?? CLIProblem.request.rawValue
@@ -256,6 +343,7 @@ func copyText(_ value: String) {
   }
   func clearWorkspace() {
     cancelSearch()
+    showingSite = false
     raw = ""
     link = ""
     entries = []

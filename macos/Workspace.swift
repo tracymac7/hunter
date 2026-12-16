@@ -117,6 +117,25 @@ private struct SelectArea: View {
   }
 }
 
+private struct RedWorkspace: View {
+  @ObservedObject var s: Store
+  @ObservedObject var page: PlatformPage
+  var body: some View {
+    if page.account == .verify {
+      VStack(spacing: 12) {
+        HStack {
+          Text("请在小红书官方页面完成验证，完成后会自动继续。")
+          Spacer()
+          Button("取消") { s.cancelSearch() }
+        }.padding(.horizontal, 16).padding(.top, 12)
+        WebPanel(web: page.web).id(ObjectIdentifier(page.web))
+      }
+    } else {
+      RedDashboard(store: s, page: page)
+    }
+  }
+}
+
 private struct SiteContent: View {
   @ObservedObject var s: Store
   @ObservedObject var page: PlatformPage
@@ -124,6 +143,9 @@ private struct SiteContent: View {
   var body: some View {
     VStack(alignment: .leading, spacing: 0) {
       HStack(spacing: 9) {
+        if page.site == .red {
+          Button("返回工作台") { s.returnToDashboard() }
+        }
         Button {
           s.cancelSearch()
           page.web.goBack()
@@ -147,7 +169,7 @@ private struct SiteContent: View {
         ).lineLimit(1)
         if page.loading || page.clearing { ProgressView().controlSize(.small) }
         Spacer()
-        Button("平台首页 · 登录") {
+        Button(page.site == .red ? "平台首页" : "平台首页 · 登录") {
           s.cancelSearch()
           s.capturing = false
           page.open(page.site.startPage)
@@ -222,6 +244,7 @@ private struct SiteContent: View {
 
 private struct SearchPane: View {
   @ObservedObject var s: Store
+  @ObservedObject var page: PlatformPage
   var body: some View {
     VStack(alignment: .leading, spacing: 10) {
       HStack {
@@ -234,8 +257,12 @@ private struct SearchPane: View {
         .lineLimit(2...4).textFieldStyle(.roundedBorder).disabled(s.searching)
       HStack {
         if s.searching {
-          ProgressView().controlSize(.small)
-          Button("取消搜索") { s.cancelSearch() }
+          if page.account.needsUser {
+            Image(systemName: "iphone").foregroundStyle(accent)
+          } else {
+            ProgressView().controlSize(.small)
+          }
+          Button(s.accountOnly ? "取消账号配置" : "取消搜索") { s.cancelSearch() }
         } else {
           Button {
             s.capturing = false
@@ -392,7 +419,7 @@ struct Desk: View {
         }.pickerStyle(.segmented).labelsHidden().fixedSize().disabled(s.busy)
         Spacer()
         Picker("工作区", selection: $s.destination) {
-          Text("站内浏览").tag(Store.Destination.web)
+          Text(s.site == .red ? "搜索工作台" : "站内浏览").tag(Store.Destination.web)
           Text("答疑队列  \(s.count(.reply))").tag(Store.Destination.review)
         }.pickerStyle(.segmented).labelsHidden().frame(width: 230)
         Spacer()
@@ -404,13 +431,22 @@ struct Desk: View {
       HStack(spacing: 0) {
         ScrollView {
           VStack(alignment: .leading, spacing: 16) {
-            SearchPane(s: s)
+            if s.site == .red { RedSettingsRow(store: s, page: s.page) }
+            SearchPane(s: s, page: s.page)
             Divider()
             ImportPane(s: s).disabled(s.searching)
           }.padding(18)
         }.frame(width: 334).background(.white)
         Divider()
-        if s.destination == .web { SiteContent(s: s, page: s.page).id(s.site) } else { Queue(s: s) }
+        if s.destination == .web {
+          if s.site == .red && !s.showingSite {
+            RedWorkspace(s: s, page: s.page)
+          } else {
+            SiteContent(s: s, page: s.page).id(s.site)
+          }
+        } else {
+          Queue(s: s)
+        }
       }
       Divider()
       HStack {
