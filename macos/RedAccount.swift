@@ -25,8 +25,9 @@ enum RedAccount: Equatable {
     }
   }
   var crop: CGRect? {
-    if case .scan(let rect) = self { return rect }
-    return nil
+    guard case .scan(let rect) = self else { return nil }
+    // Keep part of the site's white surround inside the clip, including fractional edges.
+    return rect.insetBy(dx: -8, dy: -8).integral
   }
 
   // Read only visibility and layout. Leave all image data, form values and credentials in WebKit.
@@ -139,7 +140,7 @@ extension PlatformPage {
       case "scan":
         guard let a = Array(result.dropFirst()) as? [Double], a.count == 4 else { continue }
         present(
-          .scan(CGRect(x: a[0], y: a[1], width: a[2], height: a[3]).integral),
+          .scan(CGRect(x: a[0], y: a[1], width: a[2], height: a[3])),
           "请用小红书 App 扫码并在手机上确认")
       case "confirm": present(.confirm, "已扫码，请在手机上确认登录")
       case "expired": present(.expired, "二维码已过期，请刷新")
@@ -170,7 +171,12 @@ final class CodeViewport: NSView {
       web.autoresizingMask = []
       addSubview(web)
     }
-    web.frame = CGRect(x: -(rect?.minX ?? 1201), y: -(rect?.minY ?? 761), width: 1200, height: 760)
+    // Keep the centered login dialog below the title bar even at Hunter's minimum height.
+    // Moving the web view under the title bar changes WebKit's viewport and shifts the code.
+    let size = CGSize(width: 1200, height: 540)
+    let origin = CGPoint(x: -(rect?.minX ?? size.width + 1), y: -(rect?.minY ?? size.height / 2))
+    let frame = CGRect(origin: origin, size: size)
+    if web.frame != frame { web.frame = frame }
   }
 }
 

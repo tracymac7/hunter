@@ -33,7 +33,7 @@ import WebKit
   @MainActor static func check() async throws {
     let window = NSWindow(
       contentRect: NSRect(x: -4000, y: 0, width: 1000, height: 720),
-      styleMask: [.borderless], backing: .buffered, defer: false)
+      styleMask: [.titled, .resizable, .fullSizeContentView], backing: .buffered, defer: false)
     let clip = NSPasteboard.general.changeCount
     for site in Site.allCases {
       let store = Store(persistent: false)
@@ -53,10 +53,34 @@ import WebKit
         // No CLI or site search before explicit account confirmation, even after closing a prompt.
         store.executable = "/missing-codex"
         store.research()
-        try await wait("native sign in") { page.account.crop?.width == 128 }
+        try await wait("native sign in") { page.account.crop != nil }
         try await wait("clipped native code") {
           web.superview is CodeViewport && web.visibleRect == page.account.crop
         }
+        for height in [690, 790, 850] {
+          window.setContentSize(NSSize(width: 1100, height: height))
+          try await Task.sleep(for: .milliseconds(1000))
+          guard
+            let geometry = try await web.evaluateJavaScript(
+              """
+              (() => {
+                const r = document.querySelector("canvas").getBoundingClientRect()
+                return [innerHeight, r.x, r.y, r.width, r.height]
+              })()
+              """) as? [Double], geometry.count == 5
+          else { throw Failure(reason: "missing code") }
+          let image = CGRect(
+            x: geometry[1], y: geometry[2], width: geometry[3], height: geometry[4])
+          guard abs(geometry[0] - web.bounds.height) < 1,
+            web.visibleRect.contains(image.insetBy(dx: -6, dy: -6))
+          else {
+            throw Failure(
+              reason:
+                "QR clipped at height \(height), viewport \(geometry[0]) of \(web.bounds.height), image \(image), visible \(web.visibleRect)"
+            )
+          }
+        }
+        print("QR edges and surrounding margin passed at three window heights")
         precondition(store.searching && !store.configuring && store.plans.isEmpty)
         _ = try await web.evaluateJavaScript(
           "document.querySelector('.qrcode').append('二维码已过期');true")
@@ -167,7 +191,12 @@ import WebKit
     let link = red ? "/search_result/123456789012345678901234" : "/video/123456789012"
     return """
       <!doctype html><meta charset="utf-8">
-      <meta http-equiv="Content-Security-Policy" content="default-src 'none';script-src 'unsafe-inline'">
+      <meta http-equiv="Content-Security-Policy" content="default-src 'none';script-src 'unsafe-inline';style-src 'unsafe-inline'">
+      <style>
+        .login-modal { position:fixed; inset:0; height:100vh }
+        .qrcode { position:absolute; left:320px; top:calc(50% - 76px); padding:16px }
+        canvas { display:block }
+      </style>
       <aside \(login)><form>扫码登录</form><div class="qrcode"><canvas width="128" height="128"></canvas></div></aside>
       <nav hidden class="side-bar"><a href="/user/profile/example">我</a></nav>
       <header><div class="input-box"><input \(input)><button \(button)>搜索</button></div></header>
