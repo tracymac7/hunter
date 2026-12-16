@@ -56,13 +56,28 @@ enum RedAccount: Equatable {
       if (requestLogin) login.click();
       return ["guest"];
     }
-    // A disappearing dialog by itself does not prove authentication.
-    const account = first('.side-bar a[href*="/user/profile/"], .side-bar .user-avatar, .side-bar .user, .side-bar .user-info, .side-bar .avatar, .side-bar .user-channel');
-    return account && first('input#search-input') ? ["connected"] : ["waiting"];
+    // Signed-in pages may hide the header search field. Require an own-profile
+    // link in navigation, never just an avatar or a link on a post.
+    const profile = first('.side-bar a[href*="/user/profile/"]');
+    return profile && profile.origin === location.origin && /^\/user\/profile\/[^/]+\/?$/.test(profile.pathname)
+      ? ["connected"] : ["waiting"];
     """#
 }
 
+// Changes can prompt a fresh check, never establish login. No cookie values are read.
+@MainActor private final class SessionSignal: NSObject, WKHTTPCookieStoreObserver {
+  var changed = false
+  func cookiesDidChange(in cookieStore: WKHTTPCookieStore) { changed = true }
+}
+
 extension PlatformPage {
+  private func hasSignedInHome() async -> Bool {
+    guard !web.isLoading, notice == nil, web.url == site.startPage else { return false }
+    let result = try? await web.callAsyncJavaScript(
+      RedAccount.inspect, arguments: ["requestLogin": false], in: nil, contentWorld: .defaultClient)
+    return (result as? [String]) == ["connected"] && !web.isLoading && web.url == site.startPage
+  }
+
   func requireRedLogin(progress: (String) -> Void) async throws {
     guard site == .red else { return }
     try Task.checkCancellation()
@@ -72,13 +87,29 @@ extension PlatformPage {
     var requested = false
     var confirmations = 0
     var waiting = false
+    let signal = SessionSignal()
+    let cookies = dataStore.httpCookieStore
+    var probe: PlatformPage?
+    var probeDeadline = clock.now
+    var nextProbe = clock.now
+    var fallback: ContinuousClock.Instant?
+    var checkingOnly = false
+    cookies.add(signal)
+    defer {
+      cookies.remove(signal)
+      probe?.web.stopLoading()
+    }
     func present(_ state: RedAccount, _ message: String) {
       if account != state { account = state }
       progress(message)
     }
-    func reload() {
+    func reload(checkOnly: Bool = false) {
+      probe?.web.stopLoading()
+      probe = nil
+      signal.changed = false
+      checkingOnly = checkOnly
       view.pageZoom = 1
-      refreshCode = false
+      loginAction = nil
       requested = false
       confirmations = 0
       waiting = false
@@ -98,13 +129,17 @@ extension PlatformPage {
     while true {
       try await Task.sleep(for: .milliseconds(450))
       guard web === view, !clearing else { throw CancellationError() }
-      if refreshCode {
-        reload()
+      if let loginAction {
+        reload(checkOnly: loginAction == .check)
         continue
       }
       if let notice { throw StationProblem(notice) }
       guard clock.now < deadline else {
-        throw StationProblem(waiting ? "登录等待已结束，请重新扫码。" : "暂时无法确认小红书账号，请重试或查看平台验证。")
+        if waiting && account != .verify && !checkingOnly {
+          reload(checkOnly: true)
+          continue
+        }
+        throw StationProblem("暂时无法确认小红书账号，请重新检查或查看平台验证。")
       }
       guard !view.isLoading, let url = view.url, site.allows(url), url.host == site.startPage.host
       else { continue }
@@ -113,7 +148,7 @@ extension PlatformPage {
         value = try await view.callAsyncJavaScript(
           RedAccount.inspect,
           arguments: [
-            "requestLogin": !requested
+            "requestLogin": !requested && !checkingOnly
           ], in: nil, contentWorld: .defaultClient)
       } catch {
         try Task.checkCancellation()
@@ -121,13 +156,53 @@ extension PlatformPage {
         throw StationProblem("暂时无法检查登录状态，请重试。")
       }
       try Task.checkCancellation()
-      guard web === view, view.url == url, !refreshCode,
+      guard web === view, view.url == url, loginAction == nil,
         let result = value as? [Any], let kind = result.first as? String
       else { continue }
       if kind != "connected" { confirmations = 0 }
+      if checkingOnly && ["guest", "scan", "expired"].contains(kind) {
+        throw StationProblem("小红书还没有确认登录。若手机已确认，请稍后重新检查。")
+      }
       if ["scan", "expired", "confirm", "verify"].contains(kind), !waiting {
         waiting = true
+        signal.changed = false
+        nextProbe = clock.now + .seconds(2)
+        // Check once even if the page stays frozen without any WebKit event.
+        fallback = clock.now + .seconds(12)
         deadline = clock.now + .seconds(300)
+      }
+      // The original QR can remain visible after the phone confirms. Check a
+      // fresh home page in the same session without disturbing a valid QR.
+      if ["scan", "confirm", "expired"].contains(kind) {
+        if let home = probe {
+          let signedIn = await home.hasSignedInHome()
+          try Task.checkCancellation()
+          guard web === view, !clearing, view.url == url, !view.isLoading, loginAction == nil else {
+            continue
+          }
+          if signedIn {
+            reload(checkOnly: true)
+            continue
+          }
+          if clock.now >= probeDeadline || home.notice != nil {
+            home.web.stopLoading()
+            probe = nil
+          }
+        } else if dataStore.isPersistent && clock.now >= nextProbe
+          && (signal.changed || fallback.map { clock.now >= $0 } == true)
+        {
+          let home = PlatformPage(site, dataStore: dataStore)
+          home.web.frame = CGRect(x: 0, y: 0, width: 1200, height: 540)
+          home.open(site.startPage)
+          probe = home
+          probeDeadline = clock.now + .seconds(8)
+          nextProbe = clock.now + .seconds(15)
+          fallback = nil
+          signal.changed = false
+        }
+      } else if let home = probe {
+        home.web.stopLoading()
+        probe = nil
       }
       switch kind {
       case "connected":
@@ -142,7 +217,9 @@ extension PlatformPage {
         present(
           .scan(CGRect(x: a[0], y: a[1], width: a[2], height: a[3])),
           "请用小红书 App 扫码并在手机上确认")
-      case "confirm": present(.confirm, "已扫码，请在手机上确认登录")
+      case "confirm":
+        if account != .confirm { signal.changed = true }
+        present(.confirm, "已扫码，请在手机上确认登录")
       case "expired": present(.expired, "二维码已过期，请刷新")
       case "verify": present(.verify, "请完成小红书的额外验证")
       case "guest":
@@ -240,11 +317,16 @@ struct RedDashboard: View {
       Button("配置小红书账号") { store.configureAccount() }
         .buttonStyle(.borderedProminent).tint(accent).controlSize(.large)
     case .scan, .confirm, .expired:
-      Text("打开小红书 App 扫码，并在手机上确认登录。")
+      Text(page.account == .confirm ? "已扫码，正在等待手机确认。" : "打开小红书 App 扫码，并在手机上确认登录。")
       if waiting { Text("已保留当前任务，登录后会自动继续。").foregroundStyle(accent) }
-      if page.account != .confirm {
-        Button("刷新二维码") { page.refreshCode = true }.controlSize(.large)
+      HStack {
+        Button("我已确认，检查登录") { page.loginAction = .check }
+          .buttonStyle(.borderedProminent).tint(accent)
+        if page.account != .confirm {
+          Button("刷新二维码") { page.loginAction = .refresh }
+        }
       }
+      .controlSize(.large)
     case .connected:
       Text(store.searchStatus.isEmpty ? "输入需求或关键词即可搜索。" : store.searchStatus)
       if !store.retryTerms.isEmpty {

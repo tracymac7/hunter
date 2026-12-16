@@ -43,15 +43,26 @@ enum StationSearch {
       } catch { return output("away"); }
     }
     const matches = result && keyword === term;
-    const field = find(red ? 'input#search-input' : 'input[data-e2e="searchbar-input"]');
-    const box = field?.closest('.input-box');
-    const button = red ? (box && find('.search-icon', box)) :
-      find('button[data-e2e="searchbar-button"]');
+    let field = find(red ? 'input#search-input' : 'input[data-e2e="searchbar-input"]');
+    let button = red ? null : find('button[data-e2e="searchbar-button"]');
+    if (red) {
+      const box = field?.closest('.input-box');
+      button = box && find('.search-icon', box);
+      if (!field) {
+        const content = find('.search-box-in-content');
+        if (content && !find('.wendian-btn.active, .wendian-btn.selected, .wendian-btn[aria-pressed="true"]',content)) {
+          field = find('textarea', content);
+          button = find('.submit-button', content);
+        }
+      }
+    }
     if (action === "fill") {
-      if (!field || field.type !== "text" && field.type !== "search" ||
+      const multiline = red && field instanceof HTMLTextAreaElement;
+      if (!field || (!multiline && field.type !== "text" && field.type !== "search") ||
           field.disabled || field.readOnly || !button) return output("waiting");
       field.focus();
-      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call(field, term);
+      const proto = multiline ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+      Object.getOwnPropertyDescriptor(proto, "value").set.call(field, term);
       field.dispatchEvent(new Event("input", {bubbles:true}));
       return output("filled");
     }

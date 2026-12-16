@@ -85,7 +85,12 @@ import WebKit
         _ = try await web.evaluateJavaScript(
           "document.querySelector('.qrcode').append('二维码已过期');true")
         try await wait("expired") { page.account == .expired && page.account.crop == nil }
-        _ = try await web.evaluateJavaScript("document.querySelector('aside').hidden=true;true")
+        _ = try await web.evaluateJavaScript(
+          """
+          document.querySelector('aside').hidden=true;
+          document.querySelector('main').innerHTML='<a href="/user/profile/other">作者</a>';
+          document.querySelector('nav').insertAdjacentHTML('afterend','<div class="side-bar"><span class="avatar">访客</span></div>');true
+          """)
         try await Task.sleep(for: .milliseconds(1150))
         precondition(store.searching && !store.configuring && page.account != .connected)
         store.cancelSearch()
@@ -97,11 +102,38 @@ import WebKit
           """)
         store.configureAccount()
         try await wait("account settings") { store.accountOnly && page.account.crop != nil }
-        store.cancelSearch()
+        // The signed-in home page can hide the header search field. Authentication is separate.
+        _ = try await web.evaluateJavaScript(
+          """
+          document.querySelector('header').style.display='none';
+          document.querySelector('aside').hidden=true;
+          document.querySelector('nav').hidden=false;true
+          """)
+        try await wait("signed in despite hidden header") {
+          page.account == .connected && !store.searching && !store.accountOnly
+            && store.searchStatus.contains("已登录") && web.visibleRect.width <= 1
+        }
+        print("Account connected without a visible search field, QR dismissed")
+        _ = try await web.evaluateJavaScript(
+          """
+          document.querySelector('nav').hidden=true;
+          document.querySelector('header').style.display='';
+          document.querySelector('aside').hidden=false;true
+          """)
         store.openSearch(term)
         try await wait("direct login") { page.account.crop != nil }
         _ = try await web.evaluateJavaScript("document.querySelector('aside').append('扫码成功');true")
         try await wait("confirm on phone") { page.account == .confirm && page.account.crop == nil }
+        // The current home page renders search in the content column, not the hidden header.
+        _ = try await web.evaluateJavaScript(
+          """
+          document.querySelector('header').style.display='none';
+          document.querySelector('main').insertAdjacentHTML('beforebegin',
+            '<div class="search-box-in-content"><textarea></textarea><div class="submit-button">搜索</div></div>');
+          document.querySelector('textarea').oninput=e=>model=e.target.value;
+          document.querySelector('.submit-button').onclick=document.querySelector('button').onclick;
+          true
+          """)
         print("Account settings, search preflight, expiry, dismiss and confirmation passed")
       } else {
         store.openSearch(term)
@@ -122,6 +154,12 @@ import WebKit
       precondition(sent == [term])
       if site == .red {
         precondition(!store.showingSite && page.account == .connected && web.visibleRect.width <= 1)
+        // The results page still uses the standard header search field.
+        _ = try await web.evaluateJavaScript(
+          """
+          document.querySelector('.search-box-in-content').remove();
+          document.querySelector('header').style.display='';true
+          """)
       }
       let item = store.entries[0]
       precondition(item.origin == .post && item.stage == .reply && !item.draft.isEmpty)

@@ -37,7 +37,8 @@ private final class PlatformWebView: WKWebView {
   @Published private(set) var clearing = false
   @Published var notice: String?
   @Published var account: RedAccount = .unknown
-  var refreshCode = false
+  enum LoginAction { case refresh, check }
+  var loginAction: LoginAction?
   private var firstRequest: URL?
   func retryPage() {
     if let url = web.url, site.allows(url) {
@@ -57,9 +58,14 @@ private final class PlatformWebView: WKWebView {
     view.allowsLinkPreview = false
     return view
   }
-  init(_ site: Site, persistent: Bool = true) {
+  convenience init(_ site: Site, persistent: Bool = true) {
+    self.init(
+      site,
+      dataStore: persistent ? WKWebsiteDataStore(forIdentifier: site.storeID) : .nonPersistent())
+  }
+  init(_ site: Site, dataStore: WKWebsiteDataStore) {
     self.site = site
-    dataStore = persistent ? WKWebsiteDataStore(forIdentifier: site.storeID) : .nonPersistent()
+    self.dataStore = dataStore
     web = Self.make(dataStore)
     super.init()
     configure()
@@ -84,7 +90,7 @@ private final class PlatformWebView: WKWebView {
     guard !clearing else { return }
     clearing = true
     account = .unknown
-    refreshCode = false
+    loginAction = nil
     notice = nil
     firstRequest = nil
     web.stopLoading()

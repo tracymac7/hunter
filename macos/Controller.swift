@@ -260,7 +260,7 @@ func copyText(_ value: String) {
     retryIntent = nil
     accountOnly = false
     if let current = pages[site], site == .red {
-      current.refreshCode = false
+      current.loginAction = nil
       if current.account != .connected { current.account = .unknown }
     }
     stationTask?.cancel()
