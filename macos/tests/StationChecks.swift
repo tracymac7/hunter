@@ -154,17 +154,25 @@ import WebKit
       precondition(sent == [term])
       if site == .red {
         precondition(!store.showingSite && page.account == .connected && web.visibleRect.width <= 1)
-        // The results page still uses the standard header search field.
+        // A second search starts from the results page, not the home page.
         _ = try await web.evaluateJavaScript(
           """
-          document.querySelector('.search-box-in-content').remove();
-          document.querySelector('header').style.display='';true
+          document.querySelector('.search-box-in-content').className='search-area-in-header';
+          true
           """)
       }
       let item = store.entries[0]
       precondition(item.origin == .post && item.stage == .reply && !item.draft.isEmpty)
       precondition(item.site == site && item.url?.host == site.startPage.host)
       precondition(item.url?.query == nil && store.raw.isEmpty && store.link.isEmpty)
+      guard let work = item.url else { throw Failure(reason: "missing note link") }
+      let original = page.originalLink(for: work)
+      precondition(original.path == work.path && original.host == work.host)
+      precondition(original.query == (site == .red ? "tracking=1" : nil))
+      if site == .red {
+        page.rememberResult(work.appending(queryItems: [.init(name: "code", value: "forbidden")]))
+        precondition(page.originalLink(for: work) == original)
+      }
       precondition(NSPasteboard.general.changeCount == clip)
       print(site.rawValue, "login pause, auto-resume, exact search, queue and draft passed")
       // Run the real Codex completion handler against a deterministic CLI and two successive searches.
@@ -191,6 +199,41 @@ import WebKit
       store.openSearch("窄镜架")
       try await wait("reuse matching page") { !store.searching }
       precondition(store.entries.count == 3)
+      if site == .red {
+        // The classic page and its single-encoded keyword remain supported.
+        _ = try await web.evaluateJavaScript(
+          """
+          document.querySelector('.search-area-in-header').remove();
+          document.querySelector('header').style.display='';
+          history.replaceState({},'', '/search_result?keyword='+encodeURIComponent(model));true
+          """)
+        store.openSearch("窄镜架")
+        try await wait("classic search result") { !store.searching }
+        precondition(store.retryTerms.isEmpty && store.entries.count == 3)
+        // Unknown pages must still pause. Resume from the new search route without losing drafts.
+        _ = try await web.evaluateJavaScript(
+          """
+          const originalSubmit = document.querySelector('button').onclick;
+          document.querySelector('button').onclick=()=>history.replaceState({},'', '/other-page');
+          true
+          """)
+        store.openSearch("夹头 100% + 加宽")
+        try await wait("pause on unrelated page") { !store.searching }
+        precondition(store.retryTerms == ["夹头 100% + 加宽"] && store.entries.count == 3)
+        precondition(store.searchStatus.contains("离开站内搜索"))
+        _ = try await web.evaluateJavaScript(
+          """
+          document.querySelector('button').onclick=originalSubmit;
+          history.replaceState({},'', '/search_result_ai?keyword='+encodeURIComponent(encodeURIComponent('窄镜架')));
+          true
+          """)
+        store.runTerms(store.retryTerms)
+        try await wait("resume after pause") { !store.searching }
+        let resumed = try await web.evaluateJavaScript("sent") as? [String]
+        precondition(resumed == [term, "镜架停产", "窄镜架", "夹头 100% + 加宽"])
+        precondition(store.retryTerms.isEmpty && store.entries.count == 4 && store.raw == "保留原稿")
+        print("Classic and new result routes, unrelated page pause and exact retry passed")
+      }
       _ = try await web.evaluateJavaScript(
         """
         document.body.insertAdjacentHTML('afterbegin','<div id="captcha_container">安全验证</div>');true
@@ -209,7 +252,10 @@ import WebKit
         "document.getElementById('captcha_container').remove();true")
       try await Task.sleep(for: .milliseconds(650))
       let count = try await web.evaluateJavaScript("sent.length") as? Int
-      precondition(!store.searching && store.entries.count == 3 && count == 3)
+      let expected = site == .red ? 4 : 3
+      precondition(!store.searching && store.entries.count == expected && count == expected)
+      store.clearWorkspace()
+      precondition(page.originalLink(for: work) == work)
       precondition(NSPasteboard.general.changeCount == clip)
       print(
         site.rawValue,
@@ -223,7 +269,7 @@ import WebKit
     let login = red ? "class='login-modal'" : "id='douyin-login-new-id'"
     let input = red ? "id='search-input'" : "data-e2e='searchbar-input'"
     let button = red ? "class='search-icon'" : "data-e2e='searchbar-button'"
-    let path = red ? "/search_result?keyword=" : "/search/"
+    let path = red ? "/search_result_ai?keyword=" : "/search/"
     let card = red ? "class='note-item'" : "data-e2e='search-card'"
     let title = red ? "class='title'" : "data-e2e='video-desc'"
     let link = red ? "/search_result/123456789012345678901234" : "/video/123456789012"
@@ -244,7 +290,7 @@ import WebKit
       field.oninput=()=>model=field.value;
       document.querySelector('button').onclick=()=>{
         sent.push(model);
-        history.replaceState({},'', '\(path)'+encodeURIComponent(model));
+        history.replaceState({},'', '\(path)'+encodeURIComponent(\(red ? "encodeURIComponent(model)" : "model")));
         const card=(id, text, prefix="") =>
           `<section \(card)><a href="${prefix}\(link)${id}?tracking=1"><span \(title)>${text}</span></a></section>`;
         setTimeout(()=>results.innerHTML=

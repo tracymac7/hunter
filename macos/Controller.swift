@@ -89,7 +89,7 @@ func copyText(_ value: String) {
     cancelSearch()
     switchPlatform(platform)
     showingSite = true
-    page.open(url)
+    page.open(page.originalLink(for: url))
   }
   @Published private(set) var showingSite = false
   @Published private(set) var accountOnly = false
@@ -233,10 +233,16 @@ func copyText(_ value: String) {
         $0.site == site && $0.origin == .post ? $0.url?.lastPathComponent : nil
       })
     var added = 0
-    for hit in hits where known.insert(hit.url.lastPathComponent).inserted {
-      guard let entry = engine.judge(hit.title, site: site, origin: .post, url: hit.url),
+    for hit in hits {
+      guard let work = page.resultAddress(hit.url) else { continue }
+      if !known.insert(work.lastPathComponent).inserted {
+        page.rememberResult(hit.url)
+        continue
+      }
+      guard let entry = engine.judge(hit.title, site: site, origin: .post, url: work),
         entry.stage == .reply || entry.stage == .watch
       else { continue }
+      page.rememberResult(hit.url)
       entries.append(entry)
       added += 1
     }
@@ -248,7 +254,8 @@ func copyText(_ value: String) {
       info = "请先打开作品详情，搜索页或登录页不能作为原帖。"
       return
     }
-    link = u.absoluteString
+    page.rememberResult(u)
+    link = (page.resultAddress(u) ?? u).absoluteString
     info = "已关联当前作品。筛选后可从答疑队列返回。"
   }
   func cancelSearch() {
@@ -336,7 +343,8 @@ func copyText(_ value: String) {
       if link.trim.isEmpty, let current = source.web.url,
         let u = site.source(current.absoluteString)
       {
-        link = u.absoluteString
+        source.rememberResult(u)
+        link = (source.resultAddress(u) ?? u).absoluteString
       }
       recognize(data)
     }
@@ -347,6 +355,7 @@ func copyText(_ value: String) {
     raw = ""
     link = ""
     entries = []
+    pages[.red]?.forgetResults()
     plans = [:]
     stage = .reply
     searchStatus = ""

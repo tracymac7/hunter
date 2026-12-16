@@ -9,6 +9,13 @@ struct StationProblem: Error {
 /// Search only in the top-level platform page. No cookies, account fields or page scripts
 /// are read. A keyword is passed as an argument, never interpolated into JavaScript.
 enum StationSearch {
+  static func canSearch(_ path: String, on site: Site) -> Bool {
+    switch site {
+    case .red: return ["/", "/explore", "/search_result", "/search_result_ai"].contains(path)
+    case .dy: return ["/", "/jingxuan", "/recommend"].contains(path) || path.hasPrefix("/search/")
+    }
+  }
+
   private struct Snapshot: Decodable {
     let state: String
     let cards: [Card]?
@@ -32,7 +39,8 @@ enum StationSearch {
         /^\/login\b/.test(location.pathname)) return output("login");
 
     const path = location.pathname;
-    const result = red ? path === "/search_result" : /^\/search\/[^/]+\/?$/.test(path);
+    const modern = red && path === "/search_result_ai";
+    const result = red ? modern || path === "/search_result" : /^\/search\/[^/]+\/?$/.test(path);
     if (!result && !(red ? ["/","/explore"].includes(path) :
         ["/","/jingxuan","/recommend"].includes(path))) return output("away");
     let keyword = "";
@@ -40,6 +48,8 @@ enum StationSearch {
       try {
         keyword = red ? new URLSearchParams(location.search).get("keyword") :
           decodeURIComponent(path.split("/")[2]);
+        // The new results page encodes the term twice. Preserve literal % and + in exact matches.
+        if (modern && keyword && keyword !== term) keyword = decodeURIComponent(keyword);
       } catch { return output("away"); }
     }
     const matches = result && keyword === term;
@@ -49,7 +59,7 @@ enum StationSearch {
       const box = field?.closest('.input-box');
       button = box && find('.search-icon', box);
       if (!field) {
-        const content = find('.search-box-in-content');
+        const content = find('.search-area-in-header, .search-box-in-content');
         if (content && !find('.wendian-btn.active, .wendian-btn.selected, .wendian-btn[aria-pressed="true"]',content)) {
           field = find('textarea', content);
           button = find('.submit-button', content);
@@ -112,10 +122,10 @@ enum StationSearch {
     var seen = Set<String>()
     return (snapshot.cards ?? []).compactMap { card in
       guard let link = site.source(card.href), link.host == site.startPage.host,
-        let id = link.path.split(separator: "/").last, seen.insert(String(id)).inserted,
-        let clean = URL(string: "https://" + (link.host ?? "") + link.path)
+        let id = link.path.split(separator: "/").last, seen.insert(String(id)).inserted
       else { return nil }
-      return PublicHit(title: card.title.trim, url: clean)
+      // Keep the original site-provided link until the session can associate it with a queued note.
+      return PublicHit(title: card.title.trim, url: link)
     }
   }
 
@@ -130,8 +140,7 @@ enum StationSearch {
     let path = web.url?.path ?? ""
     let canReuse =
       web.url?.host == home.host && web.url?.scheme == "https"
-      && (["/", "/explore", "/jingxuan", "/recommend", "/search_result"].contains(path)
-        || path.hasPrefix("/search/"))
+      && canSearch(path, on: page.site)
     if !canReuse || page.notice != nil {
       page.open(home)
     }

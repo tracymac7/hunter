@@ -39,6 +39,21 @@ private final class PlatformWebView: WKWebView {
   @Published var account: RedAccount = .unknown
   enum LoginAction { case refresh, check }
   var loginAction: LoginAction?
+  // Only used for navigation in this WebKit session. Never put the query in a draft or CLI input.
+  private var resultLinks: [URL: URL] = [:]
+  func resultAddress(_ link: URL) -> URL? {
+    guard link.host == site.startPage.host, site.source(link.absoluteString) == link,
+      var parts = URLComponents(url: link, resolvingAgainstBaseURL: false)
+    else { return nil }
+    parts.query = nil
+    return parts.url
+  }
+  func rememberResult(_ link: URL) {
+    guard site == .red, let work = resultAddress(link) else { return }
+    resultLinks[work] = link
+  }
+  func originalLink(for work: URL) -> URL { resultLinks[work] ?? work }
+  func forgetResults() { resultLinks.removeAll() }
   private var firstRequest: URL?
   func retryPage() {
     if let url = web.url, site.allows(url) {
@@ -90,6 +105,7 @@ private final class PlatformWebView: WKWebView {
     guard !clearing else { return }
     clearing = true
     account = .unknown
+    forgetResults()
     loginAction = nil
     notice = nil
     firstRequest = nil

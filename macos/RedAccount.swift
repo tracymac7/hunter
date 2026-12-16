@@ -121,8 +121,7 @@ extension PlatformPage {
     let path = view.url?.path ?? ""
     let challenge = path.has("^(?:/captcha|/verify|/website-login/security)")
     if view.url?.host != site.startPage.host || notice != nil
-      || (!challenge
-        && (view.pageZoom != 1 || !["/explore", "/search_result", "/"].contains(path)))
+      || (!challenge && (view.pageZoom != 1 || !StationSearch.canSearch(path, on: site)))
     {
       reload()
     }
