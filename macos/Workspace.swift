@@ -45,8 +45,10 @@ private struct CodexSettings: View {
           if panel.runModal() == .OK, let file = panel.url { path = file.path }
         }
       }
-      Text("仅选择可信的官方 codex 可执行文件。点击「Codex 搜索」才会调用 CLI。发送内容为搜索主题和平台名称，不含识别区、网页会话或回复队列。")
-        .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+      Text(
+        "仅选择可信的官方 codex 可执行文件。搜索会发送产品和平台。启用 AI 分析会另行发送公开标题、摘要、意向笔记正文摘录和已确认导入的发言，不发送作品链接、登录信息或历史草稿。"
+      )
+      .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
       if !path.isEmpty
         && (!FileManager.default.isExecutableFile(atPath: path)
           || URL(fileURLWithPath: path).lastPathComponent != "codex")
@@ -248,21 +250,43 @@ private struct SearchPane: View {
   var body: some View {
     VStack(alignment: .leading, spacing: 10) {
       HStack {
-        Label("搜索主题", systemImage: "sparkle.magnifyingglass").font(.headline)
+        Text("产品 / 搜索主题").font(.headline)
         Spacer()
         Button(s.apiMode ? "API Key 设置" : "Codex 设置") { s.configuring = true }
-          .disabled(s.searching)
+          .disabled(s.working)
       }
-      TextField("输入产品和用户困扰", text: $s.topic, axis: .vertical)
-        .lineLimit(2...4).textFieldStyle(.roundedBorder).disabled(s.searching)
+      TextField("输入产品或服务，如定制眼镜", text: $s.topic, axis: .vertical)
+        .lineLimit(2...4).textFieldStyle(.roundedBorder).disabled(s.working || s.busy)
+        .accessibilityIdentifier("productInput")
       HStack {
-        if s.searching {
+        Menu("切换产品") {
+          ForEach(s.products, id: \.self) { name in
+            Button(name) { s.selectProduct(name) }
+          }
+        }.fixedSize().disabled(s.products.isEmpty)
+        Spacer()
+        if s.editingProduct && !s.topic.trim.isEmpty {
+          Button("进入此产品") { s.selectProduct(s.topic) }
+        } else {
+          Text(s.product.isEmpty ? "还未选择产品" : "当前 · " + s.product)
+            .lineLimit(1).foregroundStyle(.secondary).help(s.product)
+        }
+      }.disabled(s.working || s.busy)
+      Toggle("AI 分析需求并拟稿", isOn: $s.useAI).toggleStyle(.switch)
+        .disabled(s.working || s.busy)
+      Text(
+        s.useAI
+          ? "通过 Codex 分析公开标题、摘要、意向笔记正文摘录和导入的发言。请先移除个人信息。" : "只在本机整理结果。镜架主题有本地规则，其他产品可稍后启用 AI 分析。"
+      )
+      .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+      HStack {
+        if s.working {
           if page.account.needsUser {
             Image(systemName: "iphone").foregroundStyle(accent)
           } else {
             ProgressView().controlSize(.small)
           }
-          Button(s.accountOnly ? "取消账号配置" : "取消搜索") { s.cancelSearch() }
+          Button(s.accountOnly ? "取消账号配置" : (s.analyzing ? "停止分析" : "取消搜索")) { s.cancelSearch() }
         } else {
           Button {
             s.capturing = false
@@ -272,20 +296,23 @@ private struct SearchPane: View {
             Text("Codex 搜索 · " + s.site.rawValue).frame(maxWidth: .infinity)
           }
           .buttonStyle(.borderedProminent).tint(accent).controlSize(.large).disabled(
-            s.topic.trim.isEmpty)
+            s.topic.trim.isEmpty || s.busy)
         }
       }
       Text(
         s.searchStatus.isEmpty
-          ? (s.apiMode ? "仅发送主题与平台名，API 单独计费。" : "复用 CLI 登录，仅发送主题与平台名。") : s.searchStatus
+          ? (s.apiMode ? "API 用量单独计费。" : "复用本机 Codex CLI 登录。") : s.searchStatus
       )
       .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-      Text("自动逐词搜索，筛选作品标题并起草答复。搜索不会发出评论。")
-        .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-      if let plan = s.plans[s.site] {
+      if let start = s.batchStarted {
+        Text("本批已等待 \(start, style: .timer)，最多 \(Int(CodexQuery.analysisTimeout)) 秒。停止后可继续分析。")
+          .font(.callout).monospacedDigit().foregroundStyle(.secondary)
+          .fixedSize(horizontal: false, vertical: true)
+      }
+      if !s.editingProduct, let plan = s.plans[s.site] {
         ForEach(plan.terms, id: \.self) { term in
           Button {
-            s.openSearch(term)
+            s.runTerms([term])
           } label: {
             HStack {
               Image(systemName: "magnifyingglass")
@@ -294,9 +321,9 @@ private struct SearchPane: View {
               Image(systemName: "arrow.up.right")
             }
             .contentShape(Rectangle())
-          }.buttonStyle(.plain).foregroundStyle(accent).disabled(s.searching)
+          }.buttonStyle(.plain).foregroundStyle(accent).disabled(s.working)
         }
-        if !s.searching && plan.terms.count > 1 {
+        if !s.working && plan.terms.count > 1 {
           Button("重新搜索全部 \(plan.terms.count) 组词") { s.runTerms(plan.terms) }
         }
         if !plan.pages.isEmpty {
@@ -316,18 +343,25 @@ private struct SearchPane: View {
       HStack {
         Text("直接站内搜索").font(.headline)
         Spacer()
-        Menu("词库") { ForEach(terms, id: \.self) { w in Button(w) { s.searchWord = w } } }
-          .fixedSize().disabled(s.searching)
+        Menu("历史与示例") {
+          ForEach(s.products, id: \.self) { w in Button(w) { s.searchWord = w } }
+          Menu("镜架示例") {
+            ForEach(terms, id: \.self) { w in Button(w) { s.searchWord = w } }
+          }
+        }.fixedSize().disabled(s.working)
       }
       HStack {
         TextField("输入搜索词", text: $s.searchWord).textFieldStyle(.roundedBorder)
+          .accessibilityIdentifier("directTerm")
           .onSubmit {
             s.openSearch(s.searchWord)
           }
         Button("搜索") {
           s.openSearch(s.searchWord)
         }.disabled(s.searchWord.trim.isEmpty)
-      }.disabled(s.searching)
+      }.disabled(s.working || s.busy)
+      Text("使用输入的搜索词作为独立产品，不扩展关键词。")
+        .font(.callout).foregroundStyle(.secondary)
     }
   }
 }
@@ -367,6 +401,112 @@ private struct ImportPane: View {
   }
 }
 
+private struct ResultsPane: View {
+  @ObservedObject var s: Store
+  @State private var filter: LeadKind?
+  @State private var query = ""
+
+  var body: some View {
+    let visible = s.entries.filter { item in
+      (filter == nil || item.kind == filter)
+        && (query.trim.isEmpty
+          || [item.line, item.excerpt, item.searchTerm, item.reason].contains {
+            $0.localizedCaseInsensitiveContains(query.trim)
+          })
+    }
+    VStack(alignment: .leading, spacing: 12) {
+      HStack {
+        VStack(alignment: .leading, spacing: 4) {
+          Text(s.product.isEmpty ? "全部搜索结果" : s.product)
+            .font(.title2.bold()).foregroundStyle(ink).lineLimit(2).textSelection(.enabled)
+          Text(
+            "共 \(s.entries.count) 条  ·  待答疑 \(s.count(.reply))  ·  待核对 \(s.count(.watch))  ·  已过滤 \(s.count(.skip))  ·  已处理 \(s.count(.done))"
+          )
+          .font(.callout).foregroundStyle(.secondary)
+        }
+        Spacer()
+        if s.analyzing {
+          ProgressView().controlSize(.small)
+          Button("停止分析") { s.cancelSearch() }
+        } else if s.pendingCount > 0 {
+          Button("分析剩余 \(s.pendingCount) 条") { s.analyzePending() }
+            .disabled(!s.useAI || s.editingProduct || s.busy || s.searching)
+        }
+        Button("查看待答疑") {
+          s.stage = .reply
+          s.destination = .review
+        }.buttonStyle(.borderedProminent).tint(accent).disabled(s.count(.reply) == 0)
+      }
+      HStack {
+        TextField("搜索标题、摘要或理由", text: $query).textFieldStyle(.roundedBorder)
+        Picker("类型", selection: $filter) {
+          Text("所有类型").tag(LeadKind?.none)
+          ForEach(LeadKind.allCases, id: \.self) { kind in
+            Text("\(kind.rawValue) · \(s.entries.filter{$0.kind == kind}.count)").tag(
+              Optional(kind))
+          }
+        }.labelsHidden().frame(width: 155)
+        Text("\(visible.count) 条").font(.callout).foregroundStyle(.secondary)
+      }
+      if visible.isEmpty {
+        Spacer()
+        Text(s.entries.isEmpty ? "搜索或导入后，可在这里查看每条结果及判断理由。" : "没有匹配的条目，请调整筛选条件。")
+          .frame(maxWidth: .infinity).foregroundStyle(.secondary)
+        Spacer()
+      } else {
+        ScrollView {
+          LazyVStack(spacing: 10) {
+            ForEach(visible) { item in
+              VStack(alignment: .leading, spacing: 8) {
+                HStack {
+                  Text(item.label).bold().foregroundStyle(item.stage == .reply ? accent : ink)
+                  Text(item.stage.rawValue).foregroundStyle(.secondary)
+                  Spacer()
+                  Text(
+                    item.site.rawValue + " · "
+                      + (item.searchTerm.isEmpty ? "手动导入" : item.searchTerm)
+                  )
+                  .lineLimit(1).foregroundStyle(.secondary)
+                }.font(.callout)
+                Text(item.line).font(.system(size: 15, weight: .medium)).textSelection(.enabled)
+                if !item.excerpt.isEmpty {
+                  Text(item.excerpt).lineLimit(3).textSelection(.enabled)
+                }
+                Text(item.reason).foregroundStyle(.secondary).textSelection(.enabled)
+                if !item.draft.isEmpty {
+                  Text(item.draft).padding(10).frame(maxWidth: .infinity, alignment: .leading)
+                    .background(cream, in: RoundedRectangle(cornerRadius: 6)).textSelection(
+                      .enabled)
+                }
+                HStack {
+                  Text(
+                    item.searchTerm.isEmpty
+                      ? item.origin.rawValue
+                      : (item.excerpt.isEmpty ? "依据作品标题" : (item.hasBody ? "依据标题与正文" : "依据标题与摘要"))
+                  )
+                  .foregroundStyle(.secondary).font(.caption)
+                  Spacer()
+                  if let link = item.url {
+                    Button("打开原帖") { s.browse(link, on: item.site) }
+                  }
+                  if item.stage == .watch || item.stage == .skip, item.kind != .protected,
+                    s.commentResults[item.id]?.locked != true
+                  {
+                    Button("转入待答疑") { s.moveToReply(item.id) }
+                  } else if item.stage == .reply, s.commentResults[item.id]?.locked != true {
+                    Button("编辑答复") { s.moveToReply(item.id) }
+                  }
+                }.disabled(s.working || s.editingProduct)
+              }.padding(15).frame(maxWidth: .infinity, alignment: .leading)
+                .background(.white, in: RoundedRectangle(cornerRadius: 10))
+            }
+          }.padding(1)
+        }.id(filter)
+      }
+    }.padding(18).frame(maxWidth: .infinity)
+  }
+}
+
 private struct Queue: View {
   @ObservedObject var s: Store
   private var batchControls: some View {
@@ -403,6 +543,13 @@ private struct Queue: View {
 
   var body: some View {
     VStack(spacing: 16) {
+      if !s.product.isEmpty {
+        HStack {
+          Text(s.product).font(.headline).lineLimit(1)
+          Spacer()
+          if s.editingProduct { Text("产品已修改，请先进入新产品或切回原产品。").foregroundStyle(.orange) }
+        }
+      }
       Picker("", selection: $s.stage) {
         ForEach(Stage.allCases) { st in Text(st.rawValue + "  " + String(s.count(st))).tag(st) }
       }.labelsHidden().pickerStyle(.segmented).disabled(s.commentJob != nil)
@@ -430,7 +577,7 @@ private struct Queue: View {
               .frame(width: 1140, height: 720).frame(width: 1, height: 1)
               .clipped().allowsHitTesting(false).accessibilityHidden(true)
           }
-      } else if s.stage == .reply && s.count(.reply) > 0 {
+      } else if !s.editingProduct && !s.working && s.stage == .reply && s.count(.reply) > 0 {
         batchControls
       }
       if s.count(s.stage) == 0 {
@@ -441,17 +588,25 @@ private struct Queue: View {
           .secondary)
         if s.entries.isEmpty {
           Button("载入示例") { s.loadSamples() }.disabled(
-            s.searching || s.busy || !s.raw.trim.isEmpty || !s.link.trim.isEmpty)
+            s.working || s.busy || !s.raw.trim.isEmpty || !s.link.trim.isEmpty)
         }
         Spacer()
       } else {
-        ScrollView {
-          LazyVStack(spacing: 12) {
-            ForEach($s.entries) { $entry in
-              if entry.stage == s.stage { Piece(entry: $entry, store: s) }
+        ScrollViewReader { proxy in
+          ScrollView {
+            LazyVStack(spacing: 12) {
+              ForEach($s.entries) { $entry in
+                if entry.stage == s.stage { Piece(entry: $entry, store: s).id(entry.id) }
+              }
+            }.padding(1)
+          }.id(s.stage).disabled(s.commentJob != nil || s.working || s.editingProduct)
+            .onAppear {
+              if let id = s.focusedReply {
+                proxy.scrollTo(id, anchor: .top)
+                s.focusedReply = nil
+              }
             }
-          }.padding(1)
-        }.id(s.stage).disabled(s.commentJob != nil)
+        }
       }
     }.padding(18).frame(maxWidth: .infinity)
   }
@@ -479,11 +634,12 @@ struct Desk: View {
         Spacer()
         Picker("工作区", selection: $s.destination) {
           Text(s.site == .red ? "搜索工作台" : "站内浏览").tag(Store.Destination.web)
+          Text("全部搜索结果").tag(Store.Destination.results)
           Text("答疑队列  \(s.count(.reply))").tag(Store.Destination.review)
-        }.pickerStyle(.segmented).labelsHidden().frame(width: 230)
+        }.pickerStyle(.segmented).labelsHidden().frame(width: 330)
         Spacer()
         Button("载入示例") { s.loadSamples() }.disabled(
-          s.searching || s.busy || !s.raw.trim.isEmpty || !s.link.trim.isEmpty)
+          s.working || s.busy || !s.raw.trim.isEmpty || !s.link.trim.isEmpty)
         Button("清空工作区") { clear = true }.disabled(s.busy)
       }.padding(.horizontal, 20).frame(height: 57).background(.white)
         .disabled(s.commentJob != nil)
@@ -494,7 +650,7 @@ struct Desk: View {
             if s.site == .red { RedSettingsRow(store: s, page: s.page) }
             SearchPane(s: s, page: s.page)
             Divider()
-            ImportPane(s: s).disabled(s.searching)
+            ImportPane(s: s).disabled(s.working || (!s.product.isEmpty && s.editingProduct))
           }.padding(18)
         }.frame(width: 334).background(.white).disabled(s.commentJob != nil)
         Divider()
@@ -504,21 +660,23 @@ struct Desk: View {
           } else {
             SiteContent(s: s, page: s.page).id(s.site)
           }
+        } else if s.destination == .results {
+          ResultsPane(s: s).id(s.product)
         } else {
-          Queue(s: s)
+          Queue(s: s).id(s.product)
         }
       }
       Divider()
       HStack {
         Text(s.info).lineLimit(2)
         Spacer()
-        Text("本地识别 · 点击发布").foregroundStyle(.secondary)
+        Text("搜索不会自动发布").foregroundStyle(.secondary)
       }.font(.callout).padding(.horizontal, 18).frame(height: 36).background(.white)
     }.background(cream).frame(minWidth: 1020, minHeight: 690).preferredColorScheme(.light)
       .onChange(of: s.destination) { _, new in
         s.capturing = false
-        if new == .review {
-          s.cancelSearch()
+        if new != .web {
+          if s.searching { s.cancelSearch() }
           s.page.web.pauseAllMediaPlayback(completionHandler: nil)
         }
       }
@@ -527,7 +685,7 @@ struct Desk: View {
         Button("取消", role: .cancel) {}
         Button("清空", role: .destructive) { s.clearWorkspace() }
       } message: {
-        Text("将清除搜索词、识别内容和草稿。平台会话与授权设置单独管理。")
+        Text("将清除所有产品的搜索结果、识别内容和草稿。平台会话与授权设置单独管理。")
       }
   }
 }

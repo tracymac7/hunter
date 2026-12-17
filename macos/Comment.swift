@@ -19,7 +19,7 @@ enum CommentResult: Equatable {
 
 extension Entry {
   var commentTarget: String? {
-    guard site == .red, let url, url.host == site.startPage.host,
+    guard kind != .protected, site == .red, let url, url.host == site.startPage.host,
       site.source(url.absoluteString) == url
     else { return nil }
     let source = line.trim.replacingOccurrences(of: #"\s+"#, with: " ", options: .regularExpression)
@@ -36,9 +36,8 @@ struct CommentBatch {
   var account = ""
   var stopAfterCurrent = false
 
-  init(entries: [Entry], results: [UUID: CommentResult]) {
-    var targets = Set(
-      entries.compactMap { results[$0.id]?.locked == true ? $0.commentTarget : nil })
+  init(entries: [Entry], locked: Set<String>) {
+    var targets = locked
     items = entries.filter { item in
       guard item.stage == .reply, !item.line.trim.isEmpty, !item.draft.trim.isEmpty,
         let target = item.commentTarget

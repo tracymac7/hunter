@@ -25,19 +25,21 @@ func copyText(_ value: String) {
 @MainActor final class Store: ObservableObject {
   @Published var site: Site = .red
   @Published var origin: Origin = .comment
-  @Published var searchWord = terms[0]
+  @Published var searchWord = ""
   @Published var raw = ""
   @Published var link = ""
   @Published var stage: Stage = .reply
+  @Published var focusedReply: UUID?
   @Published var entries: [Entry] = []
   @Published private(set) var commentJob: CommentJob?
   @Published private(set) var commentBatch: CommentBatch?
   @Published private(set) var commentResults: [UUID: CommentResult] = [:]
-  @Published var info = "粘贴文字或识别截图，仅在本机处理。"
+  @Published var info = "输入产品开始搜索。不同产品的结果与草稿分开保存。"
   @Published var busy = false
   let engine = Engine()
   enum Destination: String, CaseIterable, Identifiable {
     case web = "站内浏览"
+    case results = "全部搜索结果"
     case review = "答疑队列"
     var id: String { rawValue }
   }
@@ -47,7 +49,17 @@ func copyText(_ value: String) {
   @Published var apiMode = false
   @Published var apiKey = ""
   @Published var executable = CodexQuery.preferredProgram
-  @Published var topic = "眼镜夹头，想找能按尺寸定制的镜架"
+  @Published var topic = ""
+  @Published private(set) var product = ""
+  @Published var useAI = true
+  @Published private(set) var analyzing = false
+  @Published private(set) var batchStarted: Date?
+  private var analysisWork: Task<Void, Never>?
+  private var activeAnalysis: Task<[Int: LeadDecision], Error>?
+  private var analysisTicket = UUID()
+  var working: Bool { searching || analyzing }
+  var editingProduct: Bool { product != topic.trim }
+  var pendingCount: Int { entries.filter(\.needsAnalysis).count }
   @Published var plans: [Site: SearchPlan] = [:]
   @Published var searchStatus = ""
   @Published private(set) var searching = false
@@ -66,10 +78,59 @@ func copyText(_ value: String) {
     self.loadComment = loadComment
   }
   private struct ImportDraft {
-    var raw = "", link = "", searchWord = terms[0]
+    var raw = "", link = "", searchWord = ""
     var origin = Origin.comment
   }
   private var imports: [Site: ImportDraft] = [:]
+  private struct WorkspaceData {
+    let entries: [Entry]
+    let plans: [Site: SearchPlan]
+    let inputs: [Site: ImportDraft]
+    let stage: Stage
+  }
+  private var saved: [String: WorkspaceData] = [:]
+  var products: [String] {
+    (Array(saved.keys) + (product.isEmpty ? [] : [product])).sorted()
+  }
+  func selectProduct(_ name: String) {
+    guard !busy, commentJob == nil else { return }
+    let key = name.trim
+    guard CodexQuery.validProduct(key) else {
+      info = CLIProblem.topic.rawValue
+      searchStatus = info
+      return
+    }
+    topic = key
+    guard key != product else { return }
+    cancelSearch()
+    if !product.isEmpty {
+      imports[site] = ImportDraft(raw: raw, link: link, searchWord: searchWord, origin: origin)
+      saved[product] = WorkspaceData(entries: entries, plans: plans, inputs: imports, stage: stage)
+    }
+    let next = saved.removeValue(forKey: key)
+    if !product.isEmpty || next != nil {
+      imports = next?.inputs ?? [:]
+      let input = imports.removeValue(forKey: site) ?? ImportDraft()
+      raw = input.raw
+      link = input.link
+      origin = input.origin
+      searchWord = input.searchWord
+    }
+    product = key
+    focusedReply = nil
+    entries = next?.entries ?? []
+    plans = next?.plans ?? [:]
+    stage = next?.stage ?? .reply
+    searchStatus = ""
+    showingSite = false
+    capturing = false
+    destination = entries.isEmpty ? .web : .results
+    info = "当前产品 · " + product
+  }
+  private var lockedTargets: Set<String> {
+    let all = entries + saved.values.flatMap { $0.entries }
+    return Set(all.compactMap { commentResults[$0.id]?.locked == true ? $0.commentTarget : nil })
+  }
   var page: PlatformPage {
     platformPage(for: site)
   }
@@ -80,20 +141,17 @@ func copyText(_ value: String) {
     return p
   }
   var pendingComments: CommentBatch {
-    CommentBatch(entries: entries, results: commentResults)
+    CommentBatch(entries: editingProduct ? [] : entries, locked: lockedTargets)
   }
   private var canPublish: Bool {
-    destination == .review && stage == .reply && !busy && !searching && commentJob == nil
+    destination == .review && stage == .reply && !busy && !working && !editingProduct
+      && commentJob == nil
   }
   func publish(_ id: UUID) {
     guard canPublish, commentBatch == nil,
       let item = entries.first(where: { $0.id == id }), let target = item.commentTarget
     else { return }
-    guard
-      !entries.contains(where: {
-        $0.commentTarget == target && commentResults[$0.id]?.locked == true
-      })
-    else {
+    guard !lockedTargets.contains(target) else {
       info = "此目标已有提交记录，请先核对原帖。"
       return
     }
@@ -184,6 +242,7 @@ func copyText(_ value: String) {
     finishComment(job, result: job.dispatched ? .uncertain : .stopped("已取消，未发送。"))
   }
   func switchPlatform(_ value: Site) {
+    guard commentJob == nil else { return }
     if value != site {
       cancelSearch()
       if let current = pages[site] { current.web.pauseAllMediaPlayback(completionHandler: nil) }
@@ -233,12 +292,22 @@ func copyText(_ value: String) {
     guard site == .red, !searching else { return }
     prepare(retryIntent ?? .settings)
   }
-  func research() { prepare(.research) }
-  func openSearch(_ term: String) { runTerms([term]) }
+  func research() {
+    guard !topic.trim.isEmpty, commentJob == nil, !busy else { return }
+    selectProduct(topic)
+    guard !editingProduct else { return }
+    prepare(.research)
+  }
+  func openSearch(_ term: String) {
+    guard !term.trim.isEmpty, !busy, commentJob == nil else { return }
+    selectProduct(term)
+    guard product == term.trim else { return }
+    runTerms([term])
+  }
   func runTerms(_ terms: [String]) { prepare(.terms(terms)) }
 
   private func prepare(_ intent: Intent) {
-    guard !page.clearing, !busy else { return }
+    guard !page.clearing, !busy, commentJob == nil else { return }
     cancelSearch()
     switchPlatform(site)
     showingSite = false
@@ -285,7 +354,7 @@ func copyText(_ value: String) {
     }
   }
   private func startTerms(_ terms: [String]) {
-    guard !page.clearing else { return }
+    guard !page.clearing, !editingProduct else { return }
     var seen = Set<String>()
     let words = terms.map(\.trim).filter { !$0.isEmpty && seen.insert($0.lowercased()).inserted }
     guard !words.isEmpty else { return }
@@ -323,7 +392,7 @@ func copyText(_ value: String) {
           guard ticket == searchTicket, destination == .web, page === selected, !Task.isCancelled
           else { return }
           let unique = results.filter { found.insert($0.url.lastPathComponent).inserted }
-          added += enqueueTitles(unique)
+          added += enqueueTitles(unique, term: term)
         } catch {
           guard ticket == searchTicket, !Task.isCancelled else { return }
           retryTerms = Array(words[index...])
@@ -336,13 +405,19 @@ func copyText(_ value: String) {
           return
         }
       }
-      searchStatus = "完成 \(words.count) 组搜索 · 读取 \(found.count) 个作品标题 · 新增 \(added) 条候选"
-      if added > 0 {
+      let summary = "完成 \(words.count) 组搜索 · 读取 \(found.count) 个作品标题 · 新增 \(added) 条结果"
+      searchStatus = summary
+      if !entries.isEmpty {
         stage = count(.reply) > 0 ? .reply : .watch
+        searching = false
+        destination = .results
+        info = summary
+        if useAI { analyzePending(summary: summary) }
       }
     }
   }
-  private func enqueueTitles(_ hits: [PublicHit]) -> Int {
+
+  func enqueueTitles(_ hits: [PublicHit], term: String) -> Int {
     var known = Set(
       entries.compactMap {
         $0.site == site && $0.origin == .post ? $0.url?.lastPathComponent : nil
@@ -350,20 +425,117 @@ func copyText(_ value: String) {
     var added = 0
     for hit in hits {
       guard let work = page.resultAddress(hit.url) else { continue }
-      if !known.insert(work.lastPathComponent).inserted {
-        page.rememberResult(hit.url)
-        continue
-      }
-      guard let entry = engine.judge(hit.title, site: site, origin: .post, url: work),
-        entry.stage == .reply || entry.stage == .watch
-      else { continue }
       page.rememberResult(hit.url)
+      guard known.insert(work.lastPathComponent).inserted else { continue }
+      let entry = engine.candidate(
+        hit.title, site: site, origin: .post, url: work,
+        product: product, term: term, excerpt: hit.excerpt ?? "", useAI: useAI)
       entries.append(entry)
       added += 1
     }
-    if added > 0 { entries.sort { $0.rank > $1.rank } }
     return added
   }
+
+  func analyzePending(summary: String = "") {
+    guard !working, !editingProduct, !busy, commentJob == nil, useAI else { return }
+    let pending = entries.filter(\.needsAnalysis)
+    guard !pending.isEmpty else { return }
+    let request = CodexQuery(
+      program: executable, apiKey: apiMode ? apiKey.trim : nil,
+      site: site, topic: product)
+    do { try request.validate() } catch {
+      info = "结果已保留。" + error.localizedDescription
+      searchStatus = info
+      return
+    }
+    let ticket = UUID()
+    analysisTicket = ticket
+    analyzing = true
+    analysisWork = Task { [weak self] in
+      guard let self, ticket == analysisTicket else { return }
+      var issue: String?
+      do {
+        let more = try await classify(pending, request: request, ticket: ticket)
+        if !more.isEmpty {
+          _ = try await classify(more, request: request, ticket: ticket)
+        }
+      } catch {
+        issue = error.localizedDescription
+      }
+      guard ticket == analysisTicket else { return }
+      analysisWork = nil
+      analyzing = false
+      entries.sort { $0.rank > $1.rank }
+      stage = count(.reply) > 0 ? .reply : (count(.watch) > 0 ? .watch : .skip)
+      let prefix = summary.isEmpty ? "" : summary + " · "
+      searchStatus = prefix + "已分析 \(pending.count - pendingCount) 条，当前产品待答疑 \(count(.reply)) 条。"
+      if pendingCount > 0 {
+        searchStatus += "未完成 \(pendingCount) 条。" + (issue ?? CLIProblem.analysis.rawValue)
+      }
+      info = searchStatus
+    }
+  }
+
+  private func classify(_ pending: [Entry], request: CodexQuery, ticket: UUID) async throws
+    -> [Entry]
+  {
+    var withBody: [Entry] = []
+    let phase = pending.allSatisfy(\.hasBody) ? "复核正文" : "分析"
+    for offset in stride(from: 0, to: pending.count, by: CodexQuery.batchSize) {
+      let rows = Array(pending.dropFirst(offset).prefix(CodexQuery.batchSize))
+      searchStatus =
+        "Codex 正在\(phase)第 \(offset + 1)–\(offset + rows.count) 条，共 \(pending.count) 条。"
+      info = searchStatus
+      batchStarted = Date()
+      let task = Task.detached(priority: .userInitiated) { try request.analyze(rows) }
+      activeAnalysis = task
+      let result = await task.result
+      guard ticket == analysisTicket, product == request.topic else { throw CancellationError() }
+      activeAnalysis = nil
+      batchStarted = nil
+      let decisions = try result.get()
+      for (i, row) in rows.enumerated() {
+        guard let decision = decisions[i],
+          let index = entries.firstIndex(where: { $0.id == row.id }),
+          entries[index].needsAnalysis
+        else { continue }
+        if decision.kind == .demand, row.site == .red, !row.searchTerm.isEmpty,
+          !row.hasBody, let source = pages[.red], source.account == .connected
+        {
+          searchStatus = "正在核对小红书原文 · 第 \(offset+i+1)/\(pending.count) 条"
+          info = searchStatus
+          let content = await NoteContent.read(row, source: source)
+          guard ticket == analysisTicket, entries.indices.contains(index),
+            entries[index].id == row.id
+          else { throw CancellationError() }
+          switch content {
+          case .text(let body):
+            entries[index].hasBody = true
+            if engine.sensitive(body) || engine.declined(body) {
+              entries[index].kind = .excluded
+              entries[index].stage = .skip
+              entries[index].reason = "正文有敏感信息、拒绝回复或需求已解决的信号，未发送正文。"
+            } else {
+              entries[index].excerpt = body
+              entries[index].reason = "已读取笔记正文，等待 AI 复核。"
+              withBody.append(entries[index])
+            }
+            continue
+          case .verification:
+            throw StationProblem("平台要求登录或验证，请在账号设置中完成后继续分析。")
+          case .unavailable:
+            entries[index].kind = .unclear
+            entries[index].reason = "未能核对原帖，请打开笔记确认。"
+            continue
+          case .noText: break
+          }
+        }
+        decision.apply(to: &entries[index], engine: engine)
+      }
+    }
+    return withBody
+  }
+
   func saveCurrentLink() {
     guard let current = page.web.url, let u = site.source(current.absoluteString) else {
       info = "请先打开作品详情，搜索页或登录页不能作为原帖。"
@@ -374,6 +546,17 @@ func copyText(_ value: String) {
     info = "已关联当前作品。筛选后可从答疑队列返回。"
   }
   func cancelSearch() {
+    analysisTicket = UUID()
+    analysisWork?.cancel()
+    analysisWork = nil
+    activeAnalysis?.cancel()
+    activeAnalysis = nil
+    batchStarted = nil
+    if analyzing {
+      analyzing = false
+      searchStatus = "分析已停止。其余 \(pendingCount) 条保留在全部结果中，可继续分析。"
+      info = searchStatus
+    }
     if searching {
       searchStatus = accountOnly ? "已取消账号配置。" : "搜索已停止，已筛选的候选仍保留在队列中。"
     } else if !retryTerms.isEmpty {
@@ -466,6 +649,9 @@ func copyText(_ value: String) {
   }
   func clearWorkspace() {
     guard commentJob == nil else { return }
+    saved.removeAll()
+    product = ""
+    focusedReply = nil
     commentResults.removeAll()
     cancelSearch()
     showingSite = false
@@ -478,19 +664,36 @@ func copyText(_ value: String) {
     searchStatus = ""
     capturing = false
     imports.removeAll()
-    searchWord = terms[0]
+    searchWord = ""
     topic = ""
     info = "队列与搜索词已清空。登录数据单独管理。"
   }
 
   func count(_ s: Stage) -> Int { entries.filter { $0.stage == s }.count }
+  func moveToReply(_ id: UUID) {
+    guard !working, !editingProduct, commentJob == nil,
+      let i = entries.firstIndex(where: { $0.id == id }),
+      entries[i].kind != .protected, commentResults[id]?.locked != true
+    else { return }
+    entries[i].stage = .reply
+    focusedReply = id
+    stage = .reply
+    destination = .review
+  }
   func loadSamples() {
+    selectProduct("镜架定制 · 本地示例")
     link = ""
     origin = .comment
     raw = samples
-    run()
+    run(sample: true)
   }
-  func run() {
+  func run(sample: Bool = false) {
+    guard !working && !busy && commentJob == nil else { return }
+    if product.isEmpty && !topic.trim.isEmpty { selectProduct(topic) }
+    guard !product.isEmpty && !editingProduct else {
+      info = "请先输入并选定产品，再整理问题。"
+      return
+    }
     let url = site.source(link)
     guard link.trim.isEmpty || url != nil else {
       info = "原帖地址需为当前平台的 HTTPS 链接，或留空。"
@@ -511,10 +714,13 @@ func copyText(_ value: String) {
         dupes += 1
         continue
       }
-      guard let e = engine.judge(line, site: site, origin: origin, url: url) else {
+      guard (2...300).contains(line.count), !engine.sensitive(line) else {
         skipped += 1
         continue
       }
+      let e = engine.candidate(
+        line, site: site, origin: origin, url: url,
+        product: product, useAI: useAI && !sample)
       if first == nil || e.stage == .reply || (e.stage == .watch && first == .skip) {
         first = e.stage
       }
@@ -528,6 +734,10 @@ func copyText(_ value: String) {
     raw = ""
     link = ""
     info = "新增 \(added) 条，去重 \(dupes) 条，跳过疑似敏感或长度异常文本 \(skipped) 条。"
+    if useAI && !sample && added > 0 {
+      destination = .results
+      analyzePending(summary: info)
+    }
   }
   func addText(_ text: String) {
     if !raw.isEmpty { raw += "\n" }
@@ -597,13 +807,14 @@ struct Piece: View {
   var body: some View {
     VStack(alignment: .leading, spacing: 10) {
       HStack {
-        Text(entry.topic?.rawValue ?? "其他").font(.system(size: 12, weight: .bold)).foregroundStyle(
+        Text(entry.label).font(.system(size: 12, weight: .bold)).foregroundStyle(
           accent
         ).padding(.horizontal, 8).padding(.vertical, 4).background(accent.opacity(0.09))
           .cornerRadius(5)
         Text(entry.site.rawValue + " · " + entry.origin.rawValue).foregroundStyle(.secondary)
         Spacer()
-        Text(entry.reason).font(.callout).foregroundStyle(.secondary).lineLimit(1)
+        Text(entry.reason).font(.callout).foregroundStyle(.secondary).lineLimit(2).help(
+          entry.reason)
       }
       Text(entry.line).font(.system(size: 15, weight: .medium)).textSelection(.enabled).fixedSize(
         horizontal: false, vertical: true)
@@ -659,7 +870,9 @@ struct Piece: View {
         if entry.stage != .skip && entry.stage != .done { Button("忽略") { entry.stage = .skip } }
         if entry.stage == .reply {
           Button("标为已处理") { entry.stage = .done }
-        } else if !locked && (entry.stage == .watch || !entry.draft.isEmpty) {
+        } else if !locked && entry.kind != .protected
+          && (entry.stage == .watch || !entry.draft.isEmpty)
+        {
           Button("转入待答疑") {
             entry.stage = .reply
             store.stage = .reply

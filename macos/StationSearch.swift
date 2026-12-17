@@ -22,6 +22,7 @@ enum StationSearch {
     struct Card: Decodable {
       let title: String
       let href: String
+      let excerpt: String?
     }
   }
 
@@ -96,8 +97,11 @@ enum StationSearch {
         'a[href*="/video/"],a[href*="/note/"],a[href*="modal_id="]', node);
       const label = find(red ? '.title' : '[data-e2e="video-desc"],[data-e2e="search-card-title"],h2,h3', node);
       const title = (label?.innerText || link?.getAttribute("title") || "").trim();
+      const desc = find(red ? '.note-desc,.description,.note-content' :
+        '[data-e2e="search-card-desc"],[data-e2e="video-desc"]', node);
+      const excerpt = (desc?.innerText || "").trim().slice(0, 320);
       if (title && title.length <= 300 && link && link.href.length <= 2048)
-        cards.push({title,href:link.href});
+        cards.push({title,href:link.href,excerpt:excerpt===title ? "" : excerpt});
       if (cards.length >= 20) break;
     }
     if (!matches) return output(field && button ? "ready" : "waiting", cards);
@@ -125,7 +129,7 @@ enum StationSearch {
         let id = link.path.split(separator: "/").last, seen.insert(String(id)).inserted
       else { return nil }
       // Keep the original site-provided link until the session can associate it with a queued note.
-      return PublicHit(title: card.title.trim, url: link)
+      return PublicHit(title: card.title.trim, url: link, excerpt: card.excerpt)
     }
   }
 

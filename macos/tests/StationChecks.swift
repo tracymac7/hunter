@@ -37,6 +37,8 @@ import WebKit
     let clip = NSPasteboard.general.changeCount
     for site in Site.allCases {
       let store = Store(persistent: false)
+      store.useAI = false
+      store.selectProduct("定制眼镜")
       store.switchPlatform(site)
       let page = store.page
       let web = page.web
@@ -120,7 +122,7 @@ import WebKit
           document.querySelector('header').style.display='';
           document.querySelector('aside').hidden=false;true
           """)
-        store.openSearch(term)
+        store.runTerms([term])
         try await wait("direct login") { page.account.crop != nil }
         _ = try await web.evaluateJavaScript("document.querySelector('aside').append('扫码成功');true")
         try await wait("confirm on phone") { page.account == .confirm && page.account.crop == nil }
@@ -136,7 +138,7 @@ import WebKit
           """)
         print("Account settings, search preflight, expiry, dismiss and confirmation passed")
       } else {
-        store.openSearch(term)
+        store.runTerms([term])
         try await wait("login prompt") { store.searchStatus.contains("请在下方登录") }
       }
       guard web.url == site.startPage else {
@@ -148,12 +150,14 @@ import WebKit
         "document.querySelector('aside').remove(); document.querySelector('nav').hidden=false; true"
       )
       try await wait("automatic submit and collection") {
-        !store.searching && store.entries.count == 1
+        !store.searching && store.entries.count == 2
       }
       let sent = try await web.evaluateJavaScript("sent") as? [String]
       precondition(sent == [term])
       if site == .red {
-        precondition(!store.showingSite && page.account == .connected && web.visibleRect.width <= 1)
+        precondition(
+          !store.showingSite && page.account == .connected
+            && (web.window == nil || web.visibleRect.width <= 1))
         // A second search starts from the results page, not the home page.
         _ = try await web.evaluateJavaScript(
           """
@@ -161,6 +165,8 @@ import WebKit
           true
           """)
       }
+      precondition(store.destination == .results && store.entries.last?.kind == .protected)
+      precondition(!store.entries.contains { $0.line.contains("验光单") })
       let item = store.entries[0]
       precondition(item.origin == .post && item.stage == .reply && !item.draft.isEmpty)
       precondition(item.site == site && item.url?.host == site.startPage.host)
@@ -193,12 +199,12 @@ import WebKit
       store.research()
       try await wait("CLI to sequential searches") { !store.searching }
       let terms = try await web.evaluateJavaScript("sent") as? [String]
-      guard terms == [term, "镜架停产", "窄镜架"], store.entries.count == 3,
+      guard terms == [term, "镜架停产", "窄镜架"], store.entries.count == 4,
         store.retryTerms.isEmpty, store.raw == "保留原稿"
       else { throw Failure(reason: store.searchStatus) }
-      store.openSearch("窄镜架")
+      store.runTerms(["窄镜架"])
       try await wait("reuse matching page") { !store.searching }
-      precondition(store.entries.count == 3)
+      precondition(store.entries.count == 4)
       if site == .red {
         // The classic page and its single-encoded keyword remain supported.
         _ = try await web.evaluateJavaScript(
@@ -207,9 +213,9 @@ import WebKit
           document.querySelector('header').style.display='';
           history.replaceState({},'', '/search_result?keyword='+encodeURIComponent(model));true
           """)
-        store.openSearch("窄镜架")
+        store.runTerms(["窄镜架"])
         try await wait("classic search result") { !store.searching }
-        precondition(store.retryTerms.isEmpty && store.entries.count == 3)
+        precondition(store.retryTerms.isEmpty && store.entries.count == 4)
         // Unknown pages must still pause. Resume from the new search route without losing drafts.
         _ = try await web.evaluateJavaScript(
           """
@@ -217,9 +223,9 @@ import WebKit
           document.querySelector('button').onclick=()=>history.replaceState({},'', '/other-page');
           true
           """)
-        store.openSearch("夹头 100% + 加宽")
+        store.runTerms(["夹头 100% + 加宽"])
         try await wait("pause on unrelated page") { !store.searching }
-        precondition(store.retryTerms == ["夹头 100% + 加宽"] && store.entries.count == 3)
+        precondition(store.retryTerms == ["夹头 100% + 加宽"] && store.entries.count == 4)
         precondition(store.searchStatus.contains("离开站内搜索"))
         _ = try await web.evaluateJavaScript(
           """
@@ -231,14 +237,14 @@ import WebKit
         try await wait("resume after pause") { !store.searching }
         let resumed = try await web.evaluateJavaScript("sent") as? [String]
         precondition(resumed == [term, "镜架停产", "窄镜架", "夹头 100% + 加宽"])
-        precondition(store.retryTerms.isEmpty && store.entries.count == 4 && store.raw == "保留原稿")
+        precondition(store.retryTerms.isEmpty && store.entries.count == 5 && store.raw == "保留原稿")
         print("Classic and new result routes, unrelated page pause and exact retry passed")
       }
       _ = try await web.evaluateJavaScript(
         """
         document.body.insertAdjacentHTML('afterbegin','<div id="captcha_container">安全验证</div>');true
         """)
-      store.openSearch("取消测试")
+      store.runTerms(["取消测试"])
       try await wait("verification") {
         site == .red ? page.account == .verify : store.searchStatus.contains("完成平台验证")
       }
@@ -253,7 +259,7 @@ import WebKit
       try await Task.sleep(for: .milliseconds(650))
       let count = try await web.evaluateJavaScript("sent.length") as? Int
       let expected = site == .red ? 4 : 3
-      precondition(!store.searching && store.entries.count == expected && count == expected)
+      precondition(!store.searching && store.entries.count == expected + 1 && count == expected)
       store.clearWorkspace()
       precondition(page.originalLink(for: work) == work)
       precondition(NSPasteboard.general.changeCount == clip)

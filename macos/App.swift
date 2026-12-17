@@ -10,7 +10,7 @@ class ApplicationDelegate:NSObject,NSApplicationDelegate {
     @NSApplicationDelegateAdaptor(ApplicationDelegate.self) var delegate
     @StateObject var store=Store()
     var body:some Scene {
-        Window("镜架定制 · 公开答疑",id:"main"){
+        Window("Hunter · 需求分析与公开答疑",id:"main"){
             Desk(s:store).onDisappear { store.stopComment(); store.cancelSearch(); store.apiKey="" }
         }.defaultSize(width:1280,height:820)
     }

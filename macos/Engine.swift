@@ -71,8 +71,15 @@ enum Topic:String, CaseIterable {
 }
 struct Entry:Identifiable {
     let id=UUID()
-    let site:Site,origin:Origin,url:URL?,line:String,reason:String,topic:Topic?,rank:Int
+    let site:Site,origin:Origin,url:URL?,line:String
+    var reason:String,topic:Topic?,rank:Int
     var stage:Stage,draft:String
+    var kind: LeadKind? = nil
+    var searchTerm = ""
+    var excerpt = ""
+    var hasBody = false
+    var needsAnalysis:Bool { kind == .pending && stage == .watch && draft.trim.isEmpty }
+    var label:String { kind?.rawValue ?? topic?.rawValue ?? "其他" }
     var canMentionGuide:Bool {
         guard topic != nil && !draft.isEmpty else {return false}
         let wantGuide = line.has("怎么量|怎样量|如何量|案例|示范|哪里看|对比图|看图|看下过程|有教程吗")

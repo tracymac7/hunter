@@ -332,7 +332,7 @@ struct RedDashboard: View {
         Button("继续未完成的搜索") { store.runTerms(store.retryTerms) }
           .buttonStyle(.borderedProminent).tint(accent)
       } else if !store.searching && !store.entries.isEmpty {
-        Button("查看答疑队列（\(store.entries.count)）") { store.destination = .review }
+        Button("查看全部结果（\(store.entries.count)）") { store.destination = .results }
           .buttonStyle(.borderedProminent).tint(accent)
       }
     case .failed(let message):

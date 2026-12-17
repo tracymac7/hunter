@@ -7,6 +7,7 @@ struct Checks {
         _ = NSApplication.shared
         try checkSearch()
         let store = Store()
+        store.useAI = false
         store.raw="测试内容"
         store.switchPlatform(.dy)
         precondition(store.raw.isEmpty)
