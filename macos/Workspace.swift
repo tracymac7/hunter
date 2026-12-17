@@ -369,6 +369,38 @@ private struct ImportPane: View {
 
 private struct Queue: View {
   @ObservedObject var s: Store
+  private var batchControls: some View {
+    let plan = s.pendingComments
+    let count = plan.items.count
+    let excluded = s.count(.reply) - count
+    return HStack(spacing: 16) {
+      VStack(alignment: .leading, spacing: 3) {
+        Text(count == 0 ? "暂无可批量发布的小红书草稿" : plan.description)
+          .font(.headline)
+        if count > 0 {
+          Text("点击即按顺序公开发布当前草稿。").foregroundStyle(.secondary)
+        }
+        if excluded > 0 {
+          Text("另有 \(excluded) 条不符合条件，保留在队列中。")
+            .foregroundStyle(.secondary)
+            .help("仅处理有原帖链接和草稿的小红书条目，重复或已提交的目标不再发送。")
+        }
+        if plan.hasRepeatedDrafts {
+          Text("有内容相同的草稿，建议先按问题分别修改。").foregroundStyle(.orange)
+        }
+      }.font(.callout)
+      Spacer()
+      Button {
+        s.publishAll()
+      } label: {
+        Label("一键全部评论（\(count)）", systemImage: "paperplane.fill")
+      }
+      .accessibilityIdentifier("publishAllComments")
+      .buttonStyle(.borderedProminent).controlSize(.large).tint(accent)
+      .disabled(count == 0 || s.busy || s.searching)
+    }.padding(12).background(.white, in: RoundedRectangle(cornerRadius: 10))
+  }
+
   var body: some View {
     VStack(spacing: 16) {
       Picker("", selection: $s.stage) {
@@ -377,9 +409,19 @@ private struct Queue: View {
       if let job = s.commentJob {
         HStack {
           ProgressView().controlSize(.small)
-          Text(s.info).font(.callout)
+          VStack(alignment: .leading, spacing: 4) {
+            if let batch = s.commentBatch {
+              Text("第 \(batch.index + 1)/\(batch.items.count) 条 · \(job.entry.line)")
+                .font(.headline).lineLimit(1)
+            }
+            Text(s.info).font(.callout)
+          }
           Spacer()
-          if !job.dispatched {
+          if let batch = s.commentBatch {
+            Button(batch.stopAfterCurrent ? "正在停止…" : (job.dispatched ? "停止后续评论" : "停止全部")) {
+              s.stopBatch()
+            }.disabled(batch.stopAfterCurrent)
+          } else if !job.dispatched {
             Button("取消发送") { s.stopComment() }
           }
         }.padding(12).background(accent.opacity(0.08), in: RoundedRectangle(cornerRadius: 8))
@@ -388,6 +430,8 @@ private struct Queue: View {
               .frame(width: 1140, height: 720).frame(width: 1, height: 1)
               .clipped().allowsHitTesting(false).accessibilityHidden(true)
           }
+      } else if s.stage == .reply && s.count(.reply) > 0 {
+        batchControls
       }
       if s.count(s.stage) == 0 {
         Spacer()
@@ -468,7 +512,7 @@ struct Desk: View {
       HStack {
         Text(s.info).lineLimit(2)
         Spacer()
-        Text("本地识别 · 逐条发布").foregroundStyle(.secondary)
+        Text("本地识别 · 点击发布").foregroundStyle(.secondary)
       }.font(.callout).padding(.horizontal, 18).frame(height: 36).background(.white)
     }.background(cream).frame(minWidth: 1020, minHeight: 690).preferredColorScheme(.light)
       .onChange(of: s.destination) { _, new in

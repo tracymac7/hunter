@@ -31,6 +31,7 @@ func copyText(_ value: String) {
   @Published var stage: Stage = .reply
   @Published var entries: [Entry] = []
   @Published private(set) var commentJob: CommentJob?
+  @Published private(set) var commentBatch: CommentBatch?
   @Published private(set) var commentResults: [UUID: CommentResult] = [:]
   @Published var info = "粘贴文字或识别截图，仅在本机处理。"
   @Published var busy = false
@@ -56,8 +57,13 @@ func copyText(_ value: String) {
   private var searchTicket = UUID()
   private var pages: [Site: PlatformPage] = [:]
   private let persistent: Bool
-  init(persistent: Bool = true) {
+  private let loadComment: @MainActor (CommentJob) -> Void
+  init(
+    persistent: Bool = true,
+    loadComment: @escaping @MainActor (CommentJob) -> Void = { $0.page.open($0.url) }
+  ) {
     self.persistent = persistent
+    self.loadComment = loadComment
   }
   private struct ImportDraft {
     var raw = "", link = "", searchWord = terms[0]
@@ -73,8 +79,14 @@ func copyText(_ value: String) {
     pages[platform] = p
     return p
   }
+  var pendingComments: CommentBatch {
+    CommentBatch(entries: entries, results: commentResults)
+  }
+  private var canPublish: Bool {
+    destination == .review && stage == .reply && !busy && !searching && commentJob == nil
+  }
   func publish(_ id: UUID) {
-    guard commentJob == nil, destination == .review, stage == .reply, !busy, !searching,
+    guard canPublish, commentBatch == nil,
       let item = entries.first(where: { $0.id == id }), let target = item.commentTarget
     else { return }
     guard
@@ -85,21 +97,86 @@ func copyText(_ value: String) {
       info = "此目标已有提交记录，请先核对原帖。"
       return
     }
+    if !startComment(item) { info = "请检查小红书账号状态和草稿，未发送。" }
+  }
+  private func startComment(_ item: Entry) -> Bool {
     guard let job = CommentJob(entry: item, source: platformPage(for: item.site)) else {
-      info = "请检查小红书账号状态和草稿，未发送。"
+      return false
+    }
+    commentResults[item.id] = nil
+    commentJob = job
+    info = "正在核对小红书原帖…"
+    job.start(in: self, load: loadComment)
+    return true
+  }
+
+  func publishAll() {
+    guard canPublish, commentBatch == nil else { return }
+    let batch = pendingComments
+    guard !batch.items.isEmpty else { return }
+    continueBatch(batch)
+  }
+
+  private func continueBatch(_ batch: CommentBatch) {
+    guard batch.index < batch.items.count else {
+      endBatch(batch)
       return
     }
-    commentResults[id] = nil
-    commentJob = job
-    job.start(in: self)
+    let next = batch.items[batch.index]
+    guard canPublish,
+      entries.contains(where: {
+        $0.id == next.id && $0.stage == .reply && $0.draft == next.draft
+      })
+    else {
+      endBatch(batch, reason: "队列或草稿已变化。")
+      return
+    }
+    commentBatch = batch
+    if !startComment(next) { endBatch(batch, reason: "请检查小红书账号状态。") }
   }
+
+  private func endBatch(_ batch: CommentBatch, reason: String? = nil) {
+    commentBatch = nil
+    let status = reason == nil ? "本批完成" : "本批已停止"
+    info = "\(status) · 已核实 \(batch.published) 条，跳过 \(batch.skipped) 条。" + (reason ?? "")
+  }
+
   func finishComment(_ job: CommentJob, result: CommentResult) {
     guard commentJob === job else { return }
     commentJob = nil
-    guard let index = entries.firstIndex(where: { $0.id == job.entry.id }) else { return }
+    guard let index = entries.firstIndex(where: { $0.id == job.entry.id }) else {
+      if let batch = commentBatch { endBatch(batch, reason: "队列已变化。") }
+      return
+    }
     commentResults[job.entry.id] = result
-    info = result.message
     if result == .published { entries[index].stage = .done }
+    guard var batch = commentBatch else {
+      info = result.message
+      return
+    }
+    switch result {
+    case .published: batch.published += 1
+    case .skipped: batch.skipped += 1
+    case .stopped, .uncertain:
+      endBatch(batch, reason: result.message)
+      return
+    }
+    if batch.stopAfterCurrent {
+      endBatch(batch, reason: "已取消后续评论。")
+      return
+    }
+    batch.account = job.account
+    batch.index += 1
+    continueBatch(batch)
+  }
+
+  func stopBatch() {
+    guard commentBatch != nil, let job = commentJob else { return }
+    if job.dispatched {
+      commentBatch?.stopAfterCurrent = true
+    } else {
+      stopComment()
+    }
   }
   func stopComment() {
     guard let job = commentJob else { return }

@@ -3,17 +3,17 @@ import WebKit
 
 enum CommentResult: Equatable {
   case published, uncertain
+  case skipped(String)
   case stopped(String)
   var message: String {
     switch self {
     case .published: return "已在原帖核实发布，已移至「已处理」。"
     case .uncertain: return "尚未核实发送结果。请查看原帖，避免重复发送。"
-    case .stopped(let reason): return reason
+    case .skipped(let reason), .stopped(let reason): return reason
     }
   }
   var locked: Bool {
-    if case .stopped = self { return false }
-    return true
+    self == .published || self == .uncertain
   }
 }
 
@@ -22,17 +22,49 @@ extension Entry {
     guard site == .red, let url, url.host == site.startPage.host,
       site.source(url.absoluteString) == url
     else { return nil }
-    return url.lastPathComponent + "|" + (origin == .post ? "" : line.trim)
+    let source = line.trim.replacingOccurrences(of: #"\s+"#, with: " ", options: .regularExpression)
+    return url.lastPathComponent + "|" + (origin == .post ? "" : source)
   }
 }
 
-// One explicit user action, one exact destination. Use a separate view of the
+// Freeze targets and edited drafts at the time of the click. Never extend a running batch.
+struct CommentBatch {
+  let items: [Entry]
+  var index = 0
+  var published = 0
+  var skipped = 0
+  var account = ""
+  var stopAfterCurrent = false
+
+  init(entries: [Entry], results: [UUID: CommentResult]) {
+    var targets = Set(
+      entries.compactMap { results[$0.id]?.locked == true ? $0.commentTarget : nil })
+    items = entries.filter { item in
+      guard item.stage == .reply, !item.line.trim.isEmpty, !item.draft.trim.isEmpty,
+        let target = item.commentTarget
+      else { return false }
+      return targets.insert(target).inserted
+    }
+  }
+
+  var description: String {
+    let posts = items.filter { $0.origin == .post }.count
+    return "小红书 · 评论 \(posts) 篇笔记，回复 \(items.count - posts) 条评论"
+  }
+
+  var hasRepeatedDrafts: Bool {
+    Set(items.map { $0.draft.trim }).count < items.count
+  }
+}
+
+// One job, one exact destination. Use a separate view of the
 // same session so an in-progress search or a user's open draft is never edited.
 @MainActor final class CommentJob {
   let entry: Entry
   let page: PlatformPage
   let url: URL
   private(set) var dispatched = false
+  private(set) var account = ""
   private var task: Task<Void, Never>?
 
   init?(entry: Entry, source: PlatformPage) {
@@ -50,12 +82,13 @@ extension Entry {
     page.web.stopLoading()
   }
 
-  func start(in store: Store) {
+  func start(in store: Store, load: @escaping @MainActor (CommentJob) -> Void) {
     guard task == nil else { return }
+    account = store.commentBatch?.account ?? ""
     task = Task { [weak store, weak self] in
       guard let self, let store else { return }
       let result = await self.run(
-        load: { self.page.open(self.url) },
+        load: { load(self) },
         current: {
           store.commentJob === self && store.destination == .review && store.stage == .reply
             && store.entries.contains {
@@ -76,8 +109,7 @@ extension Entry {
     var deadline = clock.now + .seconds(20)
     var step = "prepare"
     var target = ""
-    var account = ""
-    var failure = "未能打开对应笔记，请检查链接和登录状态。"
+    var failure = CommentResult.stopped("未能打开对应笔记，请检查链接和登录状态。")
     progress("正在核对小红书原帖…")
     load()
     do {
@@ -85,13 +117,13 @@ extension Entry {
         try await Task.sleep(for: .milliseconds(350))
         guard current(), !page.clearing else { throw CancellationError() }
         if let notice = page.notice {
-          failure = notice
+          failure = .stopped(notice)
           break
         }
         let view = page.web
         guard !view.isLoading, let active = view.url else { continue }
         guard entry.site.allows(active), active.host == url.host else {
-          failure = "页面已离开小红书，未发送。"
+          failure = .stopped("页面已离开小红书，未发送。")
           break
         }
         if step == "send" {
@@ -111,14 +143,18 @@ extension Entry {
         guard current(), view === page.web, let result = response as? [String],
           let state = result.first
         else { break }
-        if step == "send" && (state == "blocked" || state == "wait") {
+        if step == "send" && ["blocked", "wait", "skip", "waitItem"].contains(state) {
           dispatched = false
-          return .stopped(result.last ?? "未发送。")
+          let message = result.last ?? "未发送。"
+          return state == "skip" || state == "waitItem" ? .skipped(message) : .stopped(message)
         }
         switch state {
         case "blocked": return dispatched ? .uncertain : .stopped(result.last ?? "未发送。")
-        case "wait":
-          if result.count > 1 { failure = result[1] }
+        case "skip": return dispatched ? .uncertain : .skipped(result.last ?? "未发送。")
+        case "wait", "waitItem":
+          if result.count > 1 {
+            failure = state == "waitItem" ? .skipped(result[1]) : .stopped(result[1])
+          }
         case "picked":
           guard result.count == 3 else { return .stopped("无法核对账号，未发送。") }
           target = result[1]
@@ -142,14 +178,15 @@ extension Entry {
         default: return dispatched ? .uncertain : .stopped("无法核实评论区，未发送。")
         }
       }
-    } catch { failure = "评论操作已中止，未发送。" }
-    return dispatched ? .uncertain : .stopped(failure)
+    } catch { failure = .stopped("评论操作已中止，未发送。") }
+    return dispatched ? .uncertain : failure
   }
 
   // Only inspect the current official note and the selected, visible comment.
   // User text is passed as data. Never send by pressing Return or clicking a generic button.
   private static let script = #"""
     const stop = reason => ["blocked",reason], wait = reason => ["wait",reason];
+    const skip = reason => ["skip",reason], waitItem = reason => ["waitItem",reason];
     const norm = s => (s || "").replace(/\s+/g," ").trim();
     const value = e => norm(e?.innerText);
     const visible = e => e && e.getClientRects().length && getComputedStyle(e).visibility !== "hidden"
@@ -161,7 +198,7 @@ extension Entry {
        /^\/(captcha|verify|login|website-login)/.test(location.pathname))
       return stop("需要登录或验证，请在小红书账号设置中完成后再试。");
     const path=location.pathname.match(/^\/(?:explore|search_result|discovery\/item)\/([a-z0-9]{12,36})\/?$/i);
-    if(!path || path[1]!==note) return stop("作品链接已变化，未发送。");
+    if(!path || path[1]!==note) return skip("作品链接已变化，未发送。");
     const root=one("#noteContainer");
     if(!root) return wait("没有找到原帖，可能已被删除或限制访问。");
     const me=document.querySelector('.side-bar a[href*="/user/profile/"]');
@@ -173,14 +210,14 @@ extension Entry {
     let row=null;
     if(reply) {
       const matches=rows.filter(r=>body(r)===norm(source));
-      if(matches.length>1) return stop("有多条相同评论，无法确定回复对象，未发送。");
+      if(matches.length>1) return skip("有多条相同评论，无法确定回复对象，未发送。");
       row=matches[0];
-      if(!row?.id) return wait("未找到唯一的原评论，未发送。请打开原帖核对楼层。");
-      if(target && row.id!==target) return stop("原评论已变化，未发送。");
+      if(!row?.id) return waitItem("未找到唯一的原评论，未发送。请打开原帖核对楼层。");
+      if(target && row.id!==target) return skip("原评论已变化，未发送。");
     } else {
       const title=value(one("#detail-title",root)), desc=value(one("#detail-desc",root));
-      if(!title && !desc) return wait("没有找到笔记正文，未发送。");
-      if(![title,desc].includes(norm(source))) return stop("原帖与队列文字不一致，请打开原帖核对。");
+      if(!title && !desc) return waitItem("没有找到笔记正文，未发送。");
+      if(![title,desc].includes(norm(source))) return skip("原帖与队列文字不一致，请打开原帖核对。");
     }
     const same=rows.filter(r=>body(r)===norm(text) && own(r));
     if(step==="receipt" || step==="verify") {
@@ -188,33 +225,33 @@ extension Entry {
         : !r.closest('.reply-container,.sub-comment-container'));
       return found ? ["seen"] : wait("正在核对结果");
     }
-    if(same.length) return stop("此账号已经发布过相同评论，本次未发送。");
+    if(same.length) return skip("此账号已经发布过相同评论，本次未发送。");
     const bar=one('.engage-bar-container',root);
     const field=bar && one('#content-textarea[contenteditable=true]',bar);
     const button=bar && one('button.btn.submit',bar);
     if(!field || !button || !field.isContentEditable)
-      return wait("未找到可用的评论框，请检查是否允许评论。");
+      return waitItem("未找到可用的评论框，请检查是否允许评论。");
     const context=one('.reply-content',bar);
     if(step==="prepare") {
-      if(value(field) || context) return stop("评论区已有草稿或回复对象，未覆盖。");
+      if(value(field) || context) return skip("评论区已有草稿或回复对象，未覆盖。");
       if(reply){
         const action=one('.interactions .reply',row);
-        if(!action) return stop("未找到该楼层的回复入口。");
+        if(!action) return skip("未找到该楼层的回复入口。");
         action.click();
       }
       return ["picked",row?.id||"",me.pathname];
     }
     if(reply) {
       const name=value(one(".author .name",row));
-      if(!context || !name) return wait("无法核对回复对象，未发送。");
+      if(!context || !name) return waitItem("无法核对回复对象，未发送。");
       const quoted=value(one(".content",context));
       const matches=quoted===norm(source) ||
         (row.querySelector(".comment-picture img") && quoted===norm(source)+"[图片]");
       if(value(one(".reply",context))!=="回复 "+name || !matches)
-        return stop("平台显示的回复对象或原话不匹配，未发送。");
-    } else if(context) return stop("回复对象发生变化，未发送。");
+        return skip("平台显示的回复对象或原话不匹配，未发送。");
+    } else if(context) return skip("回复对象发生变化，未发送。");
     if(step==="fill") {
-      if(value(field)) return stop("已有评论草稿，未覆盖。");
+      if(value(field)) return skip("已有评论草稿，未覆盖。");
       field.click();
       field.focus();
       if(!document.execCommand("insertText",false,text) && !value(field)){

@@ -1,4 +1,5 @@
 import AppKit
+import SwiftUI
 import WebKit
 
 // Real WebKit, network-isolated HTML. No user accounts, clipboard writes or public submissions.
@@ -23,6 +24,7 @@ import WebKit
         for scenario in Scenario.allCases { try await check(scenario) }
         precondition(NSPasteboard.general.changeCount == clipboard)
         print("Comment checks passed without network or clipboard changes.")
+        for scenario in BatchScenario.allCases { try await checkBatch(scenario) }
         exit(0)
       } catch {
         print("Comment checks failed", error)
@@ -61,6 +63,96 @@ import WebKit
     store.clearWorkspace()
     precondition(store.commentResults.isEmpty)
     print("Queue locks, cancellation, late completion and cleanup passed.")
+  }
+
+  enum BatchScenario: CaseIterable {
+    case mixed, login, newAccount, uncertain, stopBefore, stopAfter, changedDraft
+  }
+
+  @MainActor static func checkBatch(_ scenario: BatchScenario) async throws {
+    func entry(_ number: Int, _ origin: Origin = .post, site: Site = .red, stage: Stage = .reply)
+      -> Entry
+    {
+      let link =
+        number == 0
+        ? nil
+        : url.deletingLastPathComponent().appendingPathComponent(String(format: "%024d", number))
+      return Entry(
+        site: site, origin: origin, url: link, line: origin == .post ? "想找同款镜架" : "怎么选镜架？",
+        reason: "", topic: .style, rank: 1, stage: stage, draft: draft)
+    }
+    let first = entry(1)
+    let second = entry(2, .comment)
+    let third = entry(3)
+    var empty = entry(4)
+    empty.draft = "   "
+    var opened = [UUID]()
+    var submitted = [UUID]()
+    let store = Store(persistent: false) { job in
+      let id = job.entry.id
+      if job.dispatched { submitted.append(id) } else { opened.append(id) }
+      var page: Scenario = job.entry.origin == .post ? .post : .reply
+      if scenario == .mixed && id == first.id { page = .changedTitle }
+      if scenario == .login || (scenario == .uncertain && job.dispatched) { page = .verification }
+      var html = fixture(page, reloaded: job.dispatched)
+      if scenario == .newAccount && id != first.id {
+        html = html.replacingOccurrences(of: "/user/profile/myself", with: "/user/profile/another")
+      }
+      job.page.web.loadHTMLString(html, baseURL: job.url)
+    }
+    let window = NSWindow(
+      contentRect: NSRect(x: -3000, y: 0, width: 1120, height: 740), styleMask: [.borderless],
+      backing: .buffered, defer: false)
+    store.destination = .review
+    store.entries = [
+      first, entry(1), second, third, empty, entry(0), entry(5, site: .dy), entry(6, stage: .watch),
+      entry(7, stage: .skip),
+    ]
+    window.contentView = NSHostingView(rootView: Desk(s: store))
+    window.orderBack(nil)
+    defer { window.orderOut(nil) }
+    let plan = store.pendingComments
+    precondition(plan.items.map(\.id) == [first.id, second.id, third.id] && plan.hasRepeatedDrafts)
+    store.publishAll()
+    let current = store.commentJob!
+    store.publishAll()
+    precondition(store.commentJob === current)
+    store.entries.append(entry(8))
+    if scenario == .changedDraft { store.entries[2].draft = "后来编辑的文字" }
+    if scenario == .stopBefore { store.stopBatch() }
+    for _ in 0..<400 {
+      if store.commentJob == nil { break }
+      if scenario == .stopAfter && current.dispatched
+        && store.commentBatch?.stopAfterCurrent == false
+      {
+        store.stopBatch()
+      }
+      try await Task.sleep(for: .milliseconds(50))
+    }
+    precondition(store.commentJob == nil && store.commentBatch == nil, store.info)
+    switch scenario {
+    case .mixed:
+      precondition(
+        opened == [first.id, second.id, third.id] && submitted == [second.id, third.id], store.info)
+      precondition(store.count(.done) == 2 && store.info.contains("跳过 1"))
+    case .login:
+      precondition(opened == [first.id] && submitted.isEmpty && store.info.contains("验证"))
+    case .stopBefore:
+      precondition(opened.isEmpty && submitted.isEmpty && store.count(.done) == 0)
+    case .uncertain:
+      precondition(
+        opened == [first.id] && submitted == [first.id]
+          && store.commentResults[first.id] == .uncertain)
+      precondition(store.pendingComments.items.first?.id == second.id)
+    case .newAccount:
+      precondition(
+        opened == [first.id, second.id] && submitted == [first.id] && store.info.contains("账号已变化"))
+    case .stopAfter, .changedDraft:
+      precondition(
+        opened == [first.id] && submitted == [first.id] && store.count(.done) == 1
+          && store.info.contains("已停止"))
+    }
+    print("Batch", scenario, store.info)
   }
 
   @MainActor static func check(_ scenario: Scenario) async throws {
