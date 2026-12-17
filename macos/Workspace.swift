@@ -280,7 +280,7 @@ private struct SearchPane: View {
           ? (s.apiMode ? "仅发送主题与平台名，API 单独计费。" : "复用 CLI 登录，仅发送主题与平台名。") : s.searchStatus
       )
       .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-      Text("自动逐词搜索，筛选结果页的作品标题并起草答复。不会自动发布。")
+      Text("自动逐词搜索，筛选作品标题并起草答复。搜索不会发出评论。")
         .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
       if let plan = s.plans[s.site] {
         ForEach(plan.terms, id: \.self) { term in
@@ -373,7 +373,22 @@ private struct Queue: View {
     VStack(spacing: 16) {
       Picker("", selection: $s.stage) {
         ForEach(Stage.allCases) { st in Text(st.rawValue + "  " + String(s.count(st))).tag(st) }
-      }.labelsHidden().pickerStyle(.segmented)
+      }.labelsHidden().pickerStyle(.segmented).disabled(s.commentJob != nil)
+      if let job = s.commentJob {
+        HStack {
+          ProgressView().controlSize(.small)
+          Text(s.info).font(.callout)
+          Spacer()
+          if !job.dispatched {
+            Button("取消发送") { s.stopComment() }
+          }
+        }.padding(12).background(accent.opacity(0.08), in: RoundedRectangle(cornerRadius: 8))
+          .background {
+            WebPanel(web: job.page.web).id(ObjectIdentifier(job))
+              .frame(width: 1140, height: 720).frame(width: 1, height: 1)
+              .clipped().allowsHitTesting(false).accessibilityHidden(true)
+          }
+      }
       if s.count(s.stage) == 0 {
         Spacer()
         Image(systemName: "bubble.left.and.text.bubble.right").font(.system(size: 30))
@@ -392,7 +407,7 @@ private struct Queue: View {
               if entry.stage == s.stage { Piece(entry: $entry, store: s) }
             }
           }.padding(1)
-        }.id(s.stage)
+        }.id(s.stage).disabled(s.commentJob != nil)
       }
     }.padding(18).frame(maxWidth: .infinity)
   }
@@ -427,6 +442,7 @@ struct Desk: View {
           s.searching || s.busy || !s.raw.trim.isEmpty || !s.link.trim.isEmpty)
         Button("清空工作区") { clear = true }.disabled(s.busy)
       }.padding(.horizontal, 20).frame(height: 57).background(.white)
+        .disabled(s.commentJob != nil)
       Divider()
       HStack(spacing: 0) {
         ScrollView {
@@ -436,7 +452,7 @@ struct Desk: View {
             Divider()
             ImportPane(s: s).disabled(s.searching)
           }.padding(18)
-        }.frame(width: 334).background(.white)
+        }.frame(width: 334).background(.white).disabled(s.commentJob != nil)
         Divider()
         if s.destination == .web {
           if s.site == .red && !s.showingSite {
@@ -452,7 +468,7 @@ struct Desk: View {
       HStack {
         Text(s.info).lineLimit(2)
         Spacer()
-        Text("本地识别 · 手动发布").foregroundStyle(.secondary)
+        Text("本地识别 · 逐条发布").foregroundStyle(.secondary)
       }.font(.callout).padding(.horizontal, 18).frame(height: 36).background(.white)
     }.background(cream).frame(minWidth: 1020, minHeight: 690).preferredColorScheme(.light)
       .onChange(of: s.destination) { _, new in

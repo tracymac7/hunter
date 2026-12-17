@@ -1,6 +1,6 @@
 # Hunter · 镜架答疑助手
 
-Hunter 帮助定制镜架商家从小红书和抖音的公开讨论中识别求助，起草有用的回答。1.3.3 版先在 Mac 窗口里检查小红书账号，再依次提交搜索词，读取结果页已呈现的作品标题，去重、初筛并起草答复。普通个人号可在平台网页自行登录，核对原帖后再手动发布。
+Hunter 帮助定制镜架商家从小红书和抖音的公开讨论中识别求助，起草有用的回答。1.4 版支持在 Mac 的「待答疑」卡片上直接评论小红书笔记，或回复已关联的评论。每次点击只提交当前卡片的文字。抖音仍使用应用内的原帖发布流程。
 
 举个例子，面对「想定制一副 155 mm 宽的镜框，预算 800 元，能做吗？」，助手会把它排入「待答疑」，建议先核对总宽的量法和报价范围。「镜架断了，后来已经配好了」会被过滤。示例均为虚构内容。
 
@@ -29,9 +29,9 @@ open docs/eyewear-pilot.html
 2. 输入需求并点「Codex 搜索」，应用使用 CLI 生成搜索词，自动在当前平台逐词搜索。已有单个关键词可直接按回车。小红书工作台默认显示进度和结果统计。平台要求额外验证时在应用内完成。
 3. 每个词最多读取 20 张已呈现的结果卡片。确认页面与关键词匹配后，在本机按作品去重、过滤和拟稿。标题只是候选信号，需回到原帖核实语境。
 4. 需要补充原文或评论时，可手动框选识别并校对，再点「筛选需求并起草回复」。
-5. 从「答疑队列」编辑草稿，复制并在当前应用里回到原帖，手动答复。
+5. 在「答疑队列 → 待答疑」核对问题、编辑草稿，点「一键评论」或「一键回复」即公开提交。Hunter 重新打开笔记核对账号和内容，确认后移至「已处理」。结果不明时保留草稿并锁定发送，先查看原帖。
 
-Hunter 不自动抓取评论、发评或发送私信。搜索时会向 Codex 发送主题和平台名称。截图识别、分类和拟稿在本机完成。队列关窗清空，网站登录数据和剪贴板需单独管理。
+搜索不会发评。Hunter 不批量发布或发送私信。Codex 搜索只向 CLI 发送主题和平台名称。截图识别、分类和拟稿在本机完成。队列和提交记录随退出清空，网站登录数据和剪贴板需单独管理。
 
 ## 文档和代码
 
@@ -44,6 +44,7 @@ Hunter 不自动抓取评论、发评或发送私信。搜索时会向 Codex 发
 | [界面](macos/Workspace.swift) · [内嵌平台](macos/Platform.swift) · [小红书账号](macos/RedAccount.swift) · [自动搜索](macos/StationSearch.swift) | 登录、导航、分平台存储和选区截图 |
 | [Codex 搜索](macos/CodexSearch.swift) | CLI 发现、认证方式、搜索词与候选作品校验 |
 | [判断逻辑](macos/Engine.swift) | 搜索链接、OCR、分类和答复模板 |
+| [小红书评论](macos/Comment.swift) · [发布测试](macos/tests/CommentChecks.swift) | 目标核对、逐条提交、回查与防重复 |
 | [构建脚本](macos/build.sh) · [回归用例](macos/tests/Checks.swift) | 构建、签名和本地行为检查 |
 
 ## 本地检查
@@ -52,8 +53,8 @@ Hunter 不自动抓取评论、发评或发送私信。搜索时会向 Codex 发
 
 ```bash
 mkdir -p macos/build
-files=(macos/{Engine,Platform,RedAccount,StationSearch,CodexSearch,Controller,Workspace}.swift)
-for test in Checks StationChecks; do
+files=(macos/{Engine,Platform,RedAccount,StationSearch,Comment,CodexSearch,Controller,Workspace}.swift)
+for test in Checks StationChecks CommentChecks; do
   swiftc -module-cache-path macos/build-cache/macos14 -target arm64-apple-macosx14.0 "${files[@]}" "macos/tests/$test.swift" -o "macos/build/$test"
   "macos/build/$test"
 done

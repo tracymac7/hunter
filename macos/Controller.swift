@@ -30,6 +30,8 @@ func copyText(_ value: String) {
   @Published var link = ""
   @Published var stage: Stage = .reply
   @Published var entries: [Entry] = []
+  @Published private(set) var commentJob: CommentJob?
+  @Published private(set) var commentResults: [UUID: CommentResult] = [:]
   @Published var info = "粘贴文字或识别截图，仅在本机处理。"
   @Published var busy = false
   let engine = Engine()
@@ -63,10 +65,46 @@ func copyText(_ value: String) {
   }
   private var imports: [Site: ImportDraft] = [:]
   var page: PlatformPage {
-    if let p = pages[site] { return p }
-    let p = PlatformPage(site, persistent: persistent)
-    pages[site] = p
+    platformPage(for: site)
+  }
+  private func platformPage(for platform: Site) -> PlatformPage {
+    if let p = pages[platform] { return p }
+    let p = PlatformPage(platform, persistent: persistent)
+    pages[platform] = p
     return p
+  }
+  func publish(_ id: UUID) {
+    guard commentJob == nil, destination == .review, stage == .reply, !busy, !searching,
+      let item = entries.first(where: { $0.id == id }), let target = item.commentTarget
+    else { return }
+    guard
+      !entries.contains(where: {
+        $0.commentTarget == target && commentResults[$0.id]?.locked == true
+      })
+    else {
+      info = "此目标已有提交记录，请先核对原帖。"
+      return
+    }
+    guard let job = CommentJob(entry: item, source: platformPage(for: item.site)) else {
+      info = "请检查小红书账号状态和草稿，未发送。"
+      return
+    }
+    commentResults[id] = nil
+    commentJob = job
+    job.start(in: self)
+  }
+  func finishComment(_ job: CommentJob, result: CommentResult) {
+    guard commentJob === job else { return }
+    commentJob = nil
+    guard let index = entries.firstIndex(where: { $0.id == job.entry.id }) else { return }
+    commentResults[job.entry.id] = result
+    info = result.message
+    if result == .published { entries[index].stage = .done }
+  }
+  func stopComment() {
+    guard let job = commentJob else { return }
+    job.cancel()
+    finishComment(job, result: job.dispatched ? .uncertain : .stopped("已取消，未发送。"))
   }
   func switchPlatform(_ value: Site) {
     if value != site {
@@ -350,6 +388,8 @@ func copyText(_ value: String) {
     }
   }
   func clearWorkspace() {
+    guard commentJob == nil else { return }
+    commentResults.removeAll()
     cancelSearch()
     showingSite = false
     raw = ""
@@ -463,6 +503,8 @@ func copyText(_ value: String) {
 struct Piece: View {
   @Binding var entry: Entry
   @ObservedObject var store: Store
+  private var receipt: CommentResult? { store.commentResults[entry.id] }
+  private var locked: Bool { receipt?.locked == true }
   private var guide: Binding<Bool> {
     Binding(
       get: { entry.draft.contains(entry.guideText) },
@@ -492,16 +534,38 @@ struct Piece: View {
         TextField("写下你确认过的答复", text: $entry.draft, axis: .vertical).lineLimit(2...7).textFieldStyle(
           .plain
         ).font(.body).lineSpacing(4).padding(10).background(cream).cornerRadius(7)
+          .disabled(locked)
         if let t = entry.topic, entry.canMentionGuide {
           Toggle("确认可回应资料请求，我做定制且主页有《" + t.guide + "》", isOn: guide).font(.callout)
+            .disabled(locked)
 
         }
-        Text(entry.origin == .post ? "在求助原帖下答疑。涉及自家服务时说明身份。" : "回复提出问题的那条评论，先核对上下文和是否已解决。").font(
+        Text(
+          entry.commentTarget != nil
+            ? (entry.origin == .post ? "点击即用当前小红书账号公开评论这篇笔记。" : "点击即公开回复这条评论。找不到对应楼层时会停止。")
+            : "请核对原帖和回复对象后再答复。"
+        ).font(
           .callout
         ).foregroundStyle(.secondary)
       }
+      if let receipt {
+        Label(
+          receipt.message,
+          systemImage: receipt == .published ? "checkmark.circle.fill" : "exclamationmark.circle"
+        )
+        .font(.callout).foregroundStyle(receipt == .published ? accent : Color.orange)
+      }
       HStack {
-        if entry.stage == .reply {
+        if entry.stage == .reply && !locked {
+          if entry.commentTarget != nil {
+            Button {
+              store.publish(entry.id)
+            } label: {
+              Label(entry.origin == .post ? "一键评论" : "一键回复", systemImage: "paperplane.fill")
+            }.buttonStyle(.borderedProminent).tint(accent)
+              .disabled(entry.draft.trim.isEmpty || store.busy || store.searching)
+              .accessibilityIdentifier("publishComment")
+          }
           Button(entry.url == nil ? "复制草稿" : "复制并打开原帖") {
             copyText(entry.draft)
             store.info = "草稿已复制。请在站内核对原文后手动答复。"
@@ -510,7 +574,7 @@ struct Piece: View {
             } else {
               store.switchPlatform(entry.site)
             }
-          }.buttonStyle(.borderedProminent).tint(accent).disabled(entry.draft.trim.isEmpty)
+          }.disabled(entry.draft.trim.isEmpty)
         } else if let u = entry.url {
           Button("打开原帖") { store.browse(u, on: entry.site) }
         }
@@ -518,7 +582,7 @@ struct Piece: View {
         if entry.stage != .skip && entry.stage != .done { Button("忽略") { entry.stage = .skip } }
         if entry.stage == .reply {
           Button("标为已处理") { entry.stage = .done }
-        } else if entry.stage == .watch || !entry.draft.isEmpty {
+        } else if !locked && (entry.stage == .watch || !entry.draft.isEmpty) {
           Button("转入待答疑") {
             entry.stage = .reply
             store.stage = .reply
